@@ -104,6 +104,14 @@ public final class DeviceChecks extends Instrumentation {
                 outcome.putString("stream", "\nPASS: " + RemoteLinkedPlaybackChecks.run(this, arguments) + "\n");
                 finish(Activity.RESULT_OK, outcome); return;
             }
+            if (arguments != null && arguments.containsKey("personalize")) {
+                outcome.putString("stream","\n"+PersonalizationChecks.run(this,arguments.getString("personalize"))+"\n");
+                finish(Activity.RESULT_OK,outcome);return;
+            }
+            if (arguments != null && arguments.containsKey("cloud_live")) {
+                outcome.putString("stream","\n"+LiveCloudChecks.run(this,arguments.getString("cloud_live"))+"\n");
+                finish(Activity.RESULT_OK,outcome);return;
+            }
             if (arguments != null && arguments.containsKey("network_accounts")) {
                 outcome.putString("stream","\nPASS: "+AccountChecks.run(this,arguments.getString("network_accounts"))+"\n");
                 finish(Activity.RESULT_OK,outcome);return;

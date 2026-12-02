@@ -172,7 +172,7 @@ final class NetworkMusicFolders implements AutoCloseable {
             status.setText("");
             location(path);
             if(NetworkMusicSource.BAIDU.equals(connection.protocol()))
-                host.hint(sheet.body,UiStrings.t("默认快速入库，只读目录名和文件名。可在已添加的目录中开启完整扫描，读取标签与封面。建议先选一张专辑。"));
+                host.hint(sheet.body,UiStrings.t("快速入库按目录和文件名添加歌曲，保留旧曲目。完整扫描会读取标签、分轨与封面，并核对已移走的歌曲。"));
             if (!path.isEmpty())
                 sheet.keepOpenOption(UiStrings.t("上一级"), "", false, () -> open(path.subList(0, path.size() - 1)));
             boolean serverRoot = NetworkMusicSource.SMB.equals(connection.protocol()) && path.isEmpty()
@@ -255,6 +255,13 @@ final class NetworkMusicFolders implements AutoCloseable {
 
     private void actions(NetworkMusicSource.Saved source) {
         PlayerSheet sheet = new PlayerSheet(host, source.label());
+        sheet.option(UiStrings.t("浏览并添加其他目录"), source.server(), false, () -> {
+            PlayerSheet progress = new PlayerSheet(host, source.server());
+            TextView status = host.ui().label(UiStrings.t("正在读取网络目录…"),13,host.ui().muted,false);
+            progress.body.addView(status);
+            present(progress);
+            connect(progress,status,()->NetworkMusicSource.read(host,source.id()).connection());
+        });
         if(NetworkMusicSource.BAIDU.equals(source.connection().protocol())){
             boolean full=NetworkMusicSource.fullScan(host,source.id());
             sheet.option(UiStrings.t(full?"切回快速扫描":"开启完整扫描"),
@@ -270,6 +277,10 @@ final class NetworkMusicFolders implements AutoCloseable {
             host.library().scanNetworkDirectory(source.id());
             host.navigate(MainActivity.LIBRARY);
         });
+        boolean offline=OfflineMusic.cacheOnly(host,source.id());
+        sheet.option(UiStrings.t(offline?"允许在线播放":"仅播放已缓存歌曲"),
+                UiStrings.t("只影响此目录的音频读取，仍可手动下载和浏览目录"),false,
+                ()->{OfflineMusic.setCacheOnly(host,source.id(),!offline);actions(source);});
         sheet.option(UiStrings.t("移除此网络目录"), "", false, () -> host.confirm(
                 UiStrings.t("移除此网络目录"), UiStrings.t("将移除这个目录的曲库记录、登录信息和离线缓存，不影响服务器文件。"), () ->
                         host.library().removeNetworkDirectory(source.id(), removed -> {
@@ -277,10 +288,35 @@ final class NetworkMusicFolders implements AutoCloseable {
                             if (removed) saved();
                             else host.toast(UiStrings.t("无法移除网络目录"));
                         })));
+        if (NetworkMusicSource.BAIDU.equals(source.connection().protocol()) || source.connection().musicServer())
+            sheet.option(UiStrings.t("退出此账号"),UiStrings.t("移除该账号关联的全部本机目录和缓存"),false,()->signOut(source));
         present(sheet);
     }
 
+    private void signOut(NetworkMusicSource.Saved source) {
+        try {
+            var target=source.connection();
+            java.util.ArrayList<String> ids=new java.util.ArrayList<>();
+            for(var item:NetworkMusicSource.list(host)){
+                var c=item.connection();
+                if(target.protocol().equals(c.protocol()) && target.endpoint().equals(c.endpoint())
+                        && target.user().equals(c.user())) ids.add(item.id());
+            }
+            host.confirm(UiStrings.t("退出此账号"),source.server()+" · "+UiStrings.f("将移除 %1$s 个目录及其登录信息和离线缓存，服务器文件保持原样。",ids.size()),
+                    ()->removeAccount(ids,0));
+        }catch(Exception unavailable){host.toast(UiStrings.t("无法读取已保存的网络目录"));}
+    }
+
+    private void removeAccount(List<String> ids,int index){
+        if(index>=ids.size()){if(!host.closed())saved();return;}
+        host.library().removeNetworkDirectory(ids.get(index),ok->{
+            if(ok)removeAccount(ids,index+1);
+            else if(!host.closed())host.toast(UiStrings.t("部分目录未能移除，请重试"));
+        });
+    }
+
     private static String connectionError(Exception failure) {
+        if (failure instanceof MediaHttp.Busy) return UiStrings.t("服务繁忙，请稍后再试");
         return failure instanceof NetworkMusicTransport.TransportFailure ? failure.getMessage()
                 : UiStrings.t("无法读取网络目录，请检查连接");
     }

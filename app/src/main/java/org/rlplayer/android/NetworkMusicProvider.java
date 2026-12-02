@@ -127,8 +127,11 @@ public final class NetworkMusicProvider extends ContentProvider {
             NetworkMusicSource.Saved source = NetworkMusicSource.read(getContext(), place.id());
             java.io.File offline=OfflineMusic.saved(getContext(),uri);
             if (offline!=null) return ParcelFileDescriptor.open(offline,ParcelFileDescriptor.MODE_READ_ONLY);
+            if (OfflineMusic.cacheOnly(getContext(),source.id())) throw new FileNotFoundException();
             transport = source.connection().connect(getContext());
-            reader = transport.open(path(source, place));
+            reader = transport instanceof BaiduMusicTransport cloud
+                    ? CloudAudioBuffer.open(source.id(),path(source,place),cloud)
+                    : transport.open(path(source, place));
             verifyActive(cancellation);
             if (reader.size() < 0) throw new IOException();
             ParcelFileDescriptor proxy = proxy(reader, transport);

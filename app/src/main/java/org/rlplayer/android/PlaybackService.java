@@ -775,6 +775,11 @@ public final class PlaybackService extends Service {
         publish();
     }
 
+    static boolean silentTest() {
+        return BuildConfig.DEBUG && BuildConfig.APPLICATION_ID.endsWith(".qa")
+                && Boolean.getBoolean("rlplayer.test.silent");
+    }
+
     public boolean usbExclusiveRequested() { return usbSelection != null; }
 
     public String usbExclusiveLabel() { return usbSelection == null ? "" : usbSelection.label; }
@@ -996,6 +1001,7 @@ public final class PlaybackService extends Service {
 
     public void playNext(MusicLibrary.Track track) { insertQueueItem(track, true); }
     public void enqueue(MusicLibrary.Track track) { insertQueueItem(track, false); }
+    void clearQueue() { applyQueue(Collections.emptyList(), -1); }
 
     private void insertQueueItem(MusicLibrary.Track track, boolean immediate) {
         if (track == null) return;
@@ -1255,6 +1261,12 @@ public final class PlaybackService extends Service {
         }
         duration = track.durationMs;
         stagedPosition = initialPosition;
+        if (NetworkMusicSource.owns(this,track.uri)
+                && OfflineMusic.cacheOnly(this,NetworkMusicSource.location(track.uri).id())
+                && OfflineMusic.saved(this,track.uri)==null) {
+            fail(UiStrings.t("此目录只播放离线缓存。请先缓存歌曲或允许在线播放。"));
+            return;
+        }
         UsbDevice selectedUsb = usbExclusiveDevice();
         if (usbExclusiveRequested() && (selectedUsb == null || usbManager == null || !usbManager.hasPermission(selectedUsb))) {
             resetUsbSelectionToSystem();
@@ -1564,6 +1576,9 @@ public final class PlaybackService extends Service {
             return;
         }
         stream = plan;
+        MusicLibrary.Track sourceTrack = current();
+        plan.remotePcm = sourceTrack != null && NetworkMusicSource.cloud(this,sourceTrack.uri) != null
+                && OfflineMusic.saved(this,sourceTrack.uri) == null;
         plan.setHintPlaying(wantPlayback);
         String processingSource = sourceEvidence(platformSource, plan.wave.floating);
         activePlatformSource = processingSource;
@@ -1781,6 +1796,7 @@ public final class PlaybackService extends Service {
     }
 
     private void configureSystemCallbacks(long currentTicket, MediaPlayer player) {
+        if(silentTest())player.setVolume(0,0);
         player.setOnPreparedListener(active -> {
             if (valid(currentTicket)) prepared(active.getDuration(), "Android 系统解码直通 · DSP 关闭");
         });
@@ -2774,6 +2790,8 @@ public final class PlaybackService extends Service {
         if (!diagnosticQueue) throw new IllegalStateException(UiStrings.t("诊断播放未启用"));
         diagnosticSlowSharedClock = true;
     }
+
+    void refreshLyricStyle() { if (playbackLyrics != null) playbackLyrics.languageChanged(); }
 
     void reloadPlaybackLyrics(String trackId) {
         if (playbackLyrics != null) playbackLyrics.reload(trackId);

@@ -171,7 +171,7 @@ final class PlaybackLyrics implements AutoCloseable {
     }
 
     private void render() {
-        String line = currentLine(lyrics, position);
+        String line = track == null ? "" : currentLine(lyrics, LyricTuning.display(position,LyricTuning.offset(context,track.id)));
         main.removeCallbacks(checkPermissions);
         if (!line.isEmpty() && (playing || paused)
                 && (!OFF.equals(preferences.getString(MODE, OFF))
@@ -260,7 +260,7 @@ final class PlaybackLyrics implements AutoCloseable {
             }
         };
         line.setTextColor(light ? 0xff263a35 : 0xffeff2e9);
-        line.setTextSize(top ? 14 : 17);
+        line.setTextSize(LyricTuning.size(context, top ? 14 : 17));
         line.setMaxLines(top ? 1 : 2);
         line.setEllipsize(TextUtils.TruncateAt.END);
         line.setPadding(0, dp(top ? 4 : 8), dp(5), dp(top ? 4 : 8));

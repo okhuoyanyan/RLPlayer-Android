@@ -11,6 +11,13 @@ import java.security.NoSuchAlgorithmException;
 import java.util.UUID;
 
 final class OfflineMusic {
+    static boolean cacheOnly(Context c,String id){
+        return c.getSharedPreferences("cloud-options",0).getBoolean("offline."+id,false);
+    }
+    static void setCacheOnly(Context c,String id,boolean enabled){
+        c.getSharedPreferences("cloud-options",0).edit().putBoolean("offline."+id,enabled).apply();
+        if(enabled)CloudAudioBuffer.forget(id);
+    }
     interface Progress {void show(long done,long total);}
     private static File directory(Context context,String id) {
         if(!UUID.fromString(id).toString().equals(id))throw new IllegalArgumentException();

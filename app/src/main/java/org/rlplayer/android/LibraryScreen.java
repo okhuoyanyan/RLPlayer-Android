@@ -41,18 +41,72 @@ final class LibraryScreen {
     private String albumTrackId;
     private TextView scanMessage;
     private LinearLayout categoryBody;
+    private final java.util.concurrent.ExecutorService browse=java.util.concurrent.Executors.newSingleThreadExecutor();
+    private volatile long pageRequest, searchRequest;
+    private volatile Catalog catalog;
+
+    private static final class Catalog {
+        final long revision;
+        final Object scan;
+        final String unknownArtist=UiStrings.t("未知艺人");
+        final List<MusicLibrary.Track> tracks;
+        List<MusicLibrary.Track> albums;
+        Map<String,List<MusicLibrary.Track>> members;
+        Map<String,Integer> artists;
+        Map<String,List<MusicLibrary.Track>> byArtist;
+        Catalog(MusicLibrary library) {
+            revision=library.metadataRevision();scan=library.scanRevision();tracks=library.tracks();
+        }
+        boolean matches(MusicLibrary library){
+            return revision==library.metadataRevision() && scan==library.scanRevision()
+                    && unknownArtist.equals(UiStrings.t("未知艺人"));
+        }
+        void prepare(int category) {
+            if(category==0 && albums==null){
+                Map<String,MusicLibrary.Track> unique=new LinkedHashMap<>();
+                members=new LinkedHashMap<>();
+                java.util.Set<android.net.Uri> cueSources=new java.util.HashSet<>();
+                for(var track:tracks)if(track.isCueTrack())cueSources.add(track.uri);
+                for(var track:tracks){
+                    String key=track.albumKey();
+                    members.computeIfAbsent(key,album->new ArrayList<>()).add(track);
+                    if(!track.isCueTrack() && cueSources.contains(track.uri))continue;
+                    var old=unique.get(key);
+                    if(old==null || (old.artwork==null && track.artwork!=null))unique.put(key,track);
+                }
+                albums=new ArrayList<>(unique.values());
+            }else if(category==2 && artists==null){
+                var counts=new LinkedHashMap<String,Integer>();
+                byArtist=new LinkedHashMap<>();
+                for(var t:tracks)for(String name:artistCredits(t)){
+                    counts.merge(name,1,Integer::sum);
+                    byArtist.computeIfAbsent(name,n->new ArrayList<>()).add(t);
+                }
+                artists=counts;
+            }
+        }
+    }
+    private Catalog snapshot() {
+        Catalog data=catalog;
+        if(data==null || !data.matches(library())) {
+            catalog=null;
+            data=new Catalog(library());
+            catalog=data;
+        }
+        return data;
+    }
 
     LibraryScreen(MainActivity activity) {
         this.activity = activity;
         network = new NetworkMusicFolders(activity);
     }
-    void close() { network.close(); }
+    void close() { network.close(); pageRequest++;searchRequest++;browse.shutdownNow();catalog=null; }
     private MusicLibrary library() { return activity.library(); }
     private PlayerUi ui() { return activity.ui(); }
     void openFavorites() { activity.navigate(MainActivity.FAVORITES); }
     void openPlaylists() { category = 3; activity.navigate(MainActivity.LIBRARY); }
     String detailTitle() { return detailTitle; }
-    void detachScanMessage() { scanMessage = null; categoryBody = null; }
+    void detachScanMessage() { pageRequest++; scanMessage = null; categoryBody = null; }
 
     boolean updateScanMessage() {
         if (scanMessage == null) return false;
@@ -172,8 +226,33 @@ final class LibraryScreen {
     }
 
     private void renderCategory(LinearLayout content) {
+        int mode=category;
+        long sequence=++pageRequest;
+        if(mode==3){renderCategory(content,null);return;}
+        if(!library().largeCatalog()){
+            catalog=null;
+            Catalog small=new Catalog(library());
+            small.prepare(mode);
+            renderCategory(content,small);
+            return;
+        }
+        activity.hint(content,UiStrings.t("正在读取曲库…"));
+        browse.execute(()->{
+            if(sequence!=pageRequest)return;
+            Catalog data=snapshot();
+            if(sequence!=pageRequest)return;
+            data.prepare(mode);
+            activity.runOnUiThread(()->{
+                if(activity.closed() || categoryBody!=content || sequence!=pageRequest)return;
+                content.removeAllViews();
+                renderCategory(content,data);
+            });
+        });
+    }
+
+    private void renderCategory(LinearLayout content,Catalog data) {
         if (category == 1) {
-            List<MusicLibrary.Track> tracks = library().tracks();
+            List<MusicLibrary.Track> tracks = data.tracks;
             if (tracks.isEmpty()) emptyMusic(activity.scroll(content), UiStrings.t("从设备添加文件或文件夹。"), true);
             else content.addView(list(tracks, index -> activity.playAlbumFrom(tracks.get(index)), index -> trackActions(tracks.get(index))),
                     new LinearLayout.LayoutParams(-1, 0, 1));
@@ -188,25 +267,11 @@ final class LibraryScreen {
                 playlistRow(page, entry);
             }
         } else if (category == 0) {
-            Map<String, MusicLibrary.Track> unique = new LinkedHashMap<>();
-            Map<String, List<MusicLibrary.Track>> members = new LinkedHashMap<>();
-            List<MusicLibrary.Track> tracks = library().tracks();
-            java.util.Set<android.net.Uri> cueSources = new java.util.HashSet<>();
-            for (MusicLibrary.Track track : tracks) if (track.isCueTrack()) cueSources.add(track.uri);
-            for (MusicLibrary.Track track : tracks) {
-                String key = track.albumKey();
-                members.computeIfAbsent(key, album -> new ArrayList<>()).add(track);
-                if (!track.isCueTrack() && cueSources.contains(track.uri)) continue;
-                MusicLibrary.Track candidate = unique.get(key);
-                if (candidate == null || (candidate.artwork == null && track.artwork != null)) unique.put(key, track);
-            }
-            List<MusicLibrary.Track> albums = new ArrayList<>(unique.values());
+            List<MusicLibrary.Track> albums = data.albums;
             if (albums.isEmpty()) emptyMusic(activity.scroll(content), UiStrings.t("导入文件后，可按专辑浏览本机音乐。"), true);
-            else content.addView(albumGrid(albums, members), new LinearLayout.LayoutParams(-1, 0, 1));
+            else content.addView(albumGrid(albums, data.members), new LinearLayout.LayoutParams(-1, 0, 1));
         } else {
-            Map<String, Integer> counts = new LinkedHashMap<>();
-            for (MusicLibrary.Track track : library().tracks())
-                for (String artist : artistCredits(track)) counts.merge(artist, 1, Integer::sum);
+            Map<String, Integer> counts = data.artists;
             if (counts.isEmpty()) emptyMusic(activity.scroll(content), UiStrings.t("导入的音乐可按艺人浏览。"), true);
             else content.addView(artists(counts), new LinearLayout.LayoutParams(-1, 0, 1));
         }
@@ -390,6 +455,9 @@ final class LibraryScreen {
             MusicLibrary.Track seed = albumTrackId == null ? null : library().trackById(albumTrackId);
             return seed == null ? java.util.Collections.emptyList() : library().albumTracks(seed);
         }
+        Catalog data=catalog;
+        if(detailType==2 && data!=null && data.matches(library()) && data.artists!=null)
+            return new ArrayList<>(data.byArtist.getOrDefault(detailKey,java.util.Collections.emptyList()));
         List<MusicLibrary.Track> result = new ArrayList<>();
         for (MusicLibrary.Track track : library().tracks()) {
             if (detailType == 2 && artistCredits(track).contains(detailKey)) result.add(track);
@@ -481,13 +549,25 @@ final class LibraryScreen {
             @Override public void onTextChanged(CharSequence value, int start, int before, int count) {
                 String query = value.toString().trim().toLowerCase(Locale.ROOT);
                 result.clear();
-                if (!query.isEmpty()) for (MusicLibrary.Track track : library().tracks()) {
-                    String text = (track.title + " " + track.artist + " " + track.album + " " + track.sourceName)
-                            .toLowerCase(Locale.ROOT);
-                    if (text.contains(query)) result.add(track);
-                }
-                status.setText(query.isEmpty() ? "" : result.isEmpty() ? UiStrings.t("没有匹配的歌曲。") : UiStrings.f("%1$s 首", result.size()));
+                long request=++searchRequest;
+                status.setText(query.isEmpty() ? "" : UiStrings.t("正在搜索…"));
                 ((BaseAdapter) rows.getAdapter()).notifyDataSetChanged();
+                if(query.isEmpty() || activity.closed())return;
+                browse.execute(()->{
+                    if(searchRequest!=request)return;
+                    List<MusicLibrary.Track> matches=new ArrayList<>();
+                    for(var track:snapshot().tracks){
+                        if(searchRequest!=request)return;
+                        String text=(track.title+" "+track.artist+" "+track.album+" "+track.sourceName).toLowerCase(Locale.ROOT);
+                        if(text.contains(query))matches.add(track);
+                    }
+                    activity.runOnUiThread(()->{
+                        if(activity.closed()||!dialog.isShowing()||searchRequest!=request)return;
+                        result.addAll(matches);
+                        status.setText(result.isEmpty()?UiStrings.t("没有匹配的歌曲。"):UiStrings.f("%1$s 首",result.size()));
+                        ((BaseAdapter)rows.getAdapter()).notifyDataSetChanged();
+                    });
+                });
             }
             @Override public void afterTextChanged(Editable value) {}
         });
@@ -507,7 +587,25 @@ final class LibraryScreen {
             options=java.util.Arrays.copyOf(options,10);
             options[9]=UiStrings.t("离线缓存");
         }
+        int extra = options.length;
+        options = java.util.Arrays.copyOf(options, extra + (activity.castActive() ? 1 : 4));
+        options[extra] = UiStrings.t("歌词字号与同步");
+        if (options.length > extra + 1) {
+            options[extra + 1] = UiStrings.t("下一首播放");
+            options[extra + 2] = UiStrings.t("加入播放队列");
+            options[extra + 3] = UiStrings.t("播放队列");
+        }
         activity.dialog().setTitle(track.title).setItems(options, (dialog, index) -> {
+            if (index >= extra) {
+                if (!valid.getAsBoolean()) return;
+                if (index == extra) { activity.adjustLyrics(track); return; }
+                PlaybackService p = activity.outputService();
+                if (p == null || activity.castActive()) return;
+                if (index == extra + 3) { localQueue(-1); return; }
+                if (index == extra + 1) p.playNext(track); else p.enqueue(track);
+                activity.toast(UiStrings.t("已加入播放队列"));
+                return;
+            }
             switch (index) {
                 case 0: library().toggleFavorite(track.id); break;
                 case 1: addToPlaylist(track); break;
@@ -526,6 +624,53 @@ final class LibraryScreen {
                 default: activity.confirm(UiStrings.t("从本机曲库移除"), UiStrings.t("保留设备上的原始文件。"), () -> library().removeTrack(track.id));
             }
         }).show();
+    }
+
+    void localQueue(int focus) {
+        PlaybackService p = activity.outputService();
+        if (p == null || activity.closed() || activity.remoteMode() || activity.castActive()) return;
+        PlaybackService.State s = p.state();
+        if (s.queue.isEmpty()) { activity.toast(UiStrings.t("播放队列为空")); return; }
+        BooleanSupplier current = () -> {
+            if (p != activity.outputService() || activity.closed() || activity.remoteMode() || activity.castActive()) return false;
+            PlaybackService.State now = p.state();
+            if (now.queue == s.queue && now.index == s.index) return true;
+            activity.toast(UiStrings.t("队列已变化，请重新选择"));
+            localQueue(-1);
+            return false;
+        };
+        PlayerDialog[] pane = new PlayerDialog[1];
+        ListView rows = list(s.queue, i -> {
+            pane[0].dismiss();
+            if (current.getAsBoolean()) activity.playLocalQueueItem(i);
+        }, i -> {
+            pane[0].dismiss();
+            if (!current.getAsBoolean()) return;
+            String[] edits = {UiStrings.t("上移"), UiStrings.t("下移"), UiStrings.t("移到开头"), UiStrings.t("移到末尾"),
+                    UiStrings.t("从队列移除")};
+            activity.dialog().setTitle(s.queue.get(i).title).setItems(edits, (d, which) -> {
+                if (!current.getAsBoolean()) return;
+                if (which == 4) {
+                    Runnable remove = () -> {
+                        if (current.getAsBoolean()) { p.removeQueueItem(i); localQueue(i); }
+                    };
+                    if (i == s.index) activity.confirm(edits[4], UiStrings.t("将结束当前曲目的播放。"), remove);
+                    else remove.run();
+                } else {
+                    int to = which == 0 ? Math.max(0,i-1) : which == 1 ? Math.min(i+1,s.queue.size()-1)
+                            : which == 2 ? 0 : s.queue.size()-1;
+                    p.moveQueueItem(i, to);
+                    localQueue(to);
+                }
+            }).setNegativeButton(UiStrings.t("返回"), (d, ignored) -> localQueue(i)).show();
+        }, s.index);
+        pane[0] = activity.dialog().setTitle(UiStrings.t("播放队列") + " · " + s.queue.size()).setView(rows)
+                .setNeutralButton(UiStrings.t("清空队列"), (d, ignored) -> activity.confirm(UiStrings.t("清空队列"),
+                        UiStrings.t("停止播放并清空本机队列，保留歌曲和歌单。"), () -> {
+                            if (current.getAsBoolean()) p.clearQueue();
+                        }))
+                .setPositiveButton(UiStrings.t("关闭"), null).show();
+        rows.setSelection(Math.min(focus < 0 ? s.index : focus, s.queue.size()-1));
     }
 
     void addToPlaylist(MusicLibrary.Track track) {

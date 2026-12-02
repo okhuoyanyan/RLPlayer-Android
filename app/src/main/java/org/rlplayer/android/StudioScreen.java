@@ -534,6 +534,7 @@ final class StudioScreen {
     }
     private void equalizers(StudioBank c) {
         PlayerSheet sheet = new PlayerSheet(activity, UiStrings.t("均衡器"));
+        sheet.option(UiStrings.t("均衡器预设库"), "16", false, () -> EqSlots.show(activity,activity.bank()));
         sheet.option(UiStrings.t("参数均衡器（PEQ）"), eqSummary(c), false, () -> editEq(c, false));
         sheet.option(UiStrings.t("导入耳机 EQ"), UiStrings.t("搜索耳机型号"), false, () -> headphoneCatalog(c));
         sheet.option(UiStrings.t("导入 PEQ"), UiStrings.t("打开参数文件"), false, () -> activity.pickAudio(MainActivity.EQ_IMPORT, false));

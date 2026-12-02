@@ -21,6 +21,7 @@ final class GrowingPcm {
     int engineRate, dsdMultiple, sourceRate;
     int engineBits, engineValidBits;
     int inputRate, inputBits;
+    boolean remotePcm;
     String sourceFormat;
     final long sourceFrames;
     volatile long frames;
@@ -284,7 +285,11 @@ final class GrowingPcm {
         if (finishShortRawPcmBeforePlayback) return false;
         long available = frames;
         long ahead = available - offset;
-        if (dsdMultiple == 0) return ahead >= Math.max(1, wave.rate / 12);
+        if (dsdMultiple == 0) {
+            long reserve = remotePcm && offset == 0 ? 3L * wave.rate : wave.rate / 12;
+            if (ringFrames > 0) reserve = Math.min(reserve, ringFrames / 2);
+            return ahead >= Math.max(1, reserve);
+        }
         if (streamingDsd) {
             if (requiresSustainedRawDsd() && !rawDsdStarted) {
                 long remaining = wave.frames - plannedStartFrame - offset;

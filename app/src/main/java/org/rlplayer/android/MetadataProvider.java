@@ -795,9 +795,11 @@ final class MetadataProvider {
         return !value.isEmpty() && value.equals(normalize(second));
     }
 
+    private static final java.util.regex.Pattern TAG_SPACES=java.util.regex.Pattern.compile("[\\p{Z}\\s]+");
     static String normalize(String value) {
-        return Normalizer.normalize(value == null ? "" : value, Normalizer.Form.NFKC)
-                .toLowerCase(Locale.ROOT).trim().replaceAll("[\\p{Z}\\s]+", " ");
+        if(value==null || value.isEmpty())return "";
+        String folded=Normalizer.normalize(value,Normalizer.Form.NFKC).toLowerCase(Locale.ROOT).trim();
+        return TAG_SPACES.matcher(folded).replaceAll(" ");
     }
 
     private static boolean musicDescription(String value) {

@@ -295,7 +295,7 @@ final class LyricsScreen {
             @Override
             public void onProgressChanged(android.widget.SeekBar bar, int value, boolean user) {
                 if (user && clock != null && opened != null) {
-                    long at = opened.durationMs * value / 1000;
+                    long at = playingDuration() * value / 1000;
                     clock.setText(MainActivity.time(at));
                     if (!dragging && bar.isFocused() && !bar.isInTouchMode()) {
                         activity.seekLyric(opened, at);
@@ -306,7 +306,7 @@ final class LyricsScreen {
             @Override
             public void onStopTrackingTouch(android.widget.SeekBar bar) {
                 if (opened != null)
-                    activity.seekLyric(opened, opened.durationMs * bar.getProgress() / 1000);
+                    activity.seekLyric(opened, playingDuration() * bar.getProgress() / 1000);
                 dragging = false;
                 follow.resume();
             }
@@ -345,10 +345,18 @@ final class LyricsScreen {
         MusicLibrary.Track track = opened;
         if (document == null && !searching && !busy) pane.option(UiStrings.t("重试"), "", false, this::search);
         pane.option(UiStrings.t("导入本机歌词"), "", false, () -> pick(track));
+        pane.option(UiStrings.t("歌词字号与同步"), "", false, () -> adjust(track));
         pane.option(UiStrings.t("选择封面"), "", false, () -> activity.chooseLocalCover(track,
                 () -> open() && opened == track));
         pane.option(UiStrings.t("桌面与通知歌词"), UiStrings.t("悬浮歌词、贴顶歌词与系统播放卡片"), false, this::surfaces);
         pane.present();
+    }
+
+    void adjust(MusicLibrary.Track track) {
+        LyricTuning.show(activity, track.id, () -> {
+            if (open() && opened != null) renderLines();
+            if (activity.outputService() != null) activity.outputService().refreshLyricStyle();
+        });
     }
 
     void choose() {
@@ -641,10 +649,14 @@ final class LyricsScreen {
             }
         });
         rows.setOnItemClickListener(present && value.timed ? (parent, row, index, id) -> {
-            activity.seekLyric(opened, value.lines.get(index).timeMs);
+            activity.seekLyric(opened, LyricTuning.seek(value.lines.get(index).timeMs, LyricTuning.offset(activity,opened.id)));
             follow.resume();
         } : null);
         activity.syncLyrics();
+    }
+
+    private long playingDuration() {
+        return opened.durationMs>0 ? opened.durationMs : activity.playbackDuration(activity.playback());
     }
 
     void sync(MusicLibrary.Track playing, long positionMs) {
@@ -657,10 +669,11 @@ final class LyricsScreen {
         }
         boolean playingNow = relevant && activity.playing();
         if (transport != null) transport.change(playingNow ? "pause" : "play", palette.accent);
-        if (timeline != null) timeline.setEnabled(relevant && opened.durationMs > 0);
+        long duration = relevant && timeline != null ? playingDuration() : 0;
+        if (timeline != null) timeline.setEnabled(duration > 0);
         if (timeline != null && !dragging) {
             clock.setText(relevant ? MainActivity.time(positionMs) : "");
-            timeline.setProgress(relevant && opened.durationMs > 0 ? (int) (1000 * positionMs / opened.durationMs) : 0);
+            timeline.setProgress(duration > 0 ? (int) (1000 * positionMs / duration) : 0);
         }
         setClockRunning(playingNow && document != null && document.timed);
         highlight(relevant ? positionMs : -1);
@@ -681,6 +694,7 @@ final class LyricsScreen {
 
     private void highlight(long positionMs) {
         if (document == null || !document.timed || rows.getAdapter() == null) return;
+        positionMs = LyricTuning.display(positionMs, LyricTuning.offset(activity,opened.id));
         int index = document.active(positionMs);
         LocalLyrics.Word word = index < 0 ? null : document.lines.get(index).wordAt(positionMs);
         int previous = active;
@@ -702,7 +716,7 @@ final class LyricsScreen {
     private void styleLine(TextView row, LocalLyrics.Line line, int index, PlayerUi ui, boolean embedded, boolean live) {
         boolean highlight = live && index == active;
         LyricsFollow.text(row, line, highlight ? activeWord : null, ui.accent);
-        row.setTextSize(embedded ? ui.textSp(highlight ? 22 : 17) : highlight ? 25 : 20);
+        row.setTextSize(LyricTuning.size(activity, embedded ? ui.textSp(highlight ? 22 : 17) : highlight ? 25 : 20));
         row.setTextColor(highlight ? (line.words.isEmpty() ? ui.accent : ui.ink) : ui.copy);
         row.setTypeface(highlight ? ACTIVE_LINE_FONT : Typeface.DEFAULT);
         row.setSelected(highlight);

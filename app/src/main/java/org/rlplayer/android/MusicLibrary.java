@@ -153,16 +153,17 @@ public final class MusicLibrary {
             if (PublisherCoverCatalog.missingTag(album, "未知专辑", "unknown album")) return id;
 
             String folder = coverFolder();
-            String title = MetadataProvider.normalize(album);
             String leaf = folder.substring(folder.lastIndexOf('/') + 1);
-            if (!title.equals(MetadataProvider.normalize(leaf))
+            boolean same = album.equals(leaf) || MetadataProvider.normalize(album).equals(MetadataProvider.normalize(leaf));
+            if (!same
                     && folder.lastIndexOf('/') >= 0
                     && leaf.toLowerCase(Locale.ROOT).matches("(disc|disk|cd)[ _.-]*[0-9]+")) {
                 folder = folder.substring(0, folder.lastIndexOf('/'));
                 leaf = folder.substring(folder.lastIndexOf('/') + 1);
+                same = album.equals(leaf) || MetadataProvider.normalize(album).equals(MetadataProvider.normalize(leaf));
             }
             String identity = "";
-            if (!title.equals(MetadataProvider.normalize(leaf))) {
+            if (!same) {
                 if (!PublisherCoverCatalog.missingTag(albumArtist, "未知艺人", "unknown artist")) {
                     identity = MetadataProvider.normalize(albumArtist);
                 } else if (compilation) {
@@ -286,6 +287,14 @@ public final class MusicLibrary {
         return queryTracks("FROM tracks t WHERE " + AVAILABLE + " ORDER BY t.title COLLATE NOCASE,t.id");
     }
 
+    boolean largeCatalog() {
+        try(Cursor cursor=store.getReadableDatabase().rawQuery("SELECT 1 FROM source_tracks LIMIT 1 OFFSET 500",null)){
+            return cursor.moveToFirst();
+        }
+    }
+
+    Object scanRevision() { return scan; }
+
     boolean hasTracks() {
         try (Cursor rows = store.getReadableDatabase().rawQuery("SELECT 1 FROM tracks t WHERE " + AVAILABLE + " LIMIT 1", null)) {
             return rows.moveToFirst();
@@ -337,8 +346,9 @@ public final class MusicLibrary {
     }
 
     private Track readTrack(Cursor row, int offset) {
-        File artwork = new File(artworkDir, row.getString(offset + 9));
-        Uri cover = artwork.isFile() ? Uri.fromFile(artwork) : null;
+        String filename = row.getString(offset + 9);
+        File artwork = filename.isEmpty() ? null : new File(artworkDir, filename);
+        Uri cover = artwork != null && artwork.isFile() ? Uri.fromFile(artwork) : null;
         return new Track(row.getString(offset), Uri.parse(row.getString(offset + 1)), row.getString(offset + 2),
                 row.getString(offset + 3), row.getString(offset + 4), row.getLong(offset + 5),
                 row.getInt(offset + 6), row.getInt(offset + 7), row.getString(offset + 8),
@@ -973,7 +983,50 @@ public final class MusicLibrary {
         }
     }
 
+    private boolean scanCloud(Uri tree, NetworkMusicSource.Saved cloud, long current, Counter counter) throws IOException {
+        SQLiteDatabase db=store.getWritableDatabase();
+        String pass=UUID.randomUUID().toString();
+        long start=0;
+        Set<String> paths=new HashSet<>();
+        try(var transport=(BaiduMusicTransport)cloud.connection().connect(context)){
+            do {
+                checkInterrupted();
+                BaiduMusicTransport.Batch page;
+                try { page=transport.recursive(cloud.path(),start); }
+                catch(IOException unavailable){
+                    checkInterrupted();
+                    if(start==0)return false; // Accounts without recursive access can still browse folders.
+                    throw unavailable;
+                }
+                start=page.next();
+                for(int offset=0;offset<page.files().size();offset+=80){
+                    checkInterrupted();
+                    db.beginTransactionNonExclusive();
+                    try {
+                        for(var item:page.files().subList(offset,Math.min(page.files().size(),offset+80))){
+                            if(counter.visited>=MAX_SCAN_ITEMS)throw new IOException(UiStrings.t("已达到单次扫描的文件数量上限"));
+                            if(!paths.add(item.relative()))throw new IOException(UiStrings.t("目录有变化，请重新扫描"));
+                            var e=item.entry();
+                            if(e.directory()){counter.visited++;continue;}
+                            Uri uri=DocumentsContract.buildDocumentUriUsingTree(tree,cloud.id()+"/"+item.relative());
+                            visit(tree,uri,e.name(),NetworkMusicProvider.fileMime(e.name()),e.size(),e.modified(),
+                                    pass,false,current,counter,null);
+                        }
+                        db.setTransactionSuccessful();
+                    } finally { db.endTransaction(); }
+                }
+            } while(start>=0);
+        }
+        checkInterrupted();
+        // Recursive listings may lag folder moves. A fast pass adds and refreshes only.
+        // Full folder scans reconcile deletions and virtual CUE tracks.
+        return true;
+    }
+
     private void scanDirectory(Uri tree, long current, Counter counter) throws IOException {
+        var cloud = NetworkMusicSource.cloud(context,tree);
+        if(cloud!=null && !NetworkMusicSource.fullScan(context,cloud.id()) &&
+                scanCloud(tree,cloud,current,counter)) return;
         String root = DocumentsContract.getTreeDocumentId(tree);
         String pass = UUID.randomUUID().toString();
         ArrayDeque<String> todo = new ArrayDeque<>();
@@ -1159,7 +1212,7 @@ public final class MusicLibrary {
             SQLiteDatabase db = store.getWritableDatabase();
             String sourceName = name;
             var cloud = NetworkMusicSource.cloud(context,uri);
-            boolean fast = cloud!=null && !NetworkMusicSource.fullScan(context,cloud.id()) && OfflineMusic.saved(context,uri)==null;
+            boolean fast = cloud!=null && !NetworkMusicSource.fullScan(context,cloud.id());
             boolean same = false;
             if (modified > 0 && size >= 0) {
                 try (Cursor row = db.rawQuery("SELECT size,modified,artwork,rate FROM tracks WHERE id=?", new String[]{id})) {
@@ -1347,6 +1400,13 @@ public final class MusicLibrary {
         Store(Context context, String name) { super(context, name, null, 6); }
 
         @Override public void onConfigure(SQLiteDatabase db) { db.setForeignKeyConstraintsEnabled(true); }
+
+        @Override public void onOpen(SQLiteDatabase db) {
+            if(!db.isReadOnly()){
+                db.execSQL("CREATE INDEX IF NOT EXISTS library_title ON tracks(title COLLATE NOCASE,id)");
+                db.execSQL("CREATE INDEX IF NOT EXISTS library_album ON tracks(trim(album) COLLATE NOCASE)");
+            }
+        }
 
         @Override public void onCreate(SQLiteDatabase db) {
             // Another process can finish opening the same database before this transaction starts.

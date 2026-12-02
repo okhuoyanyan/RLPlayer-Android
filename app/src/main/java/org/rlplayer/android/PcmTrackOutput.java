@@ -374,10 +374,12 @@ final class PcmTrackOutput implements AutoCloseable {
             track.release();
             throw new IllegalStateException(UiStrings.t("Android 无法初始化所选采样率和位深"));
         }
+        if (PlaybackService.silentTest()) track.setVolume(0);
         return track;
     }
 
     private void pumpUsb(RandomAccessFile file, Wave wave, UsbDsfSource raw) throws Exception {
+        if (PlaybackService.silentTest()) throw new IOException("USB output disabled for silent tests");
         int block = Math.max(BLOCK_FRAMES, Math.min(16384, wave.rate / 50));
         byte[] data = new byte[block * wave.frameBytes];
         byte[] expanded = null;

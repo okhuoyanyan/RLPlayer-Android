@@ -1774,6 +1774,15 @@ public final class MainActivity extends Activity {
         }
     }
 
+    void playLocalQueueItem(int position) {
+        if (remoteMode() || castActive() || service == null) return;
+        StudioBank settings = listeningSettings();
+        if (validPlayback(service.state().queue.get(position), settings))
+            service.playQueueItem(position, settings.preset, settings.multiplier, settings.playbackEffects());
+    }
+
+    void adjustLyrics(MusicLibrary.Track track) { lyrics.adjust(track); }
+
     void playStudio() {
         if (!studioModeActive()) return;
         if (service == null) { toast(UiStrings.t("播放服务正在连接，请稍候。")); return; }
@@ -2325,7 +2334,7 @@ public final class MainActivity extends Activity {
         return transfer != null && transfer.rate > 0 ? transfer.positionMs() : local == null ? 0 : local.positionMs;
     }
 
-    private long playbackDuration(PlaybackService.State local) {
+    long playbackDuration(PlaybackService.State local) {
         MobileRtaNet.State transfer = phoneCastState();
         return transfer != null && transfer.durationMs() > 0 ? transfer.durationMs() : local == null ? 0 : local.durationMs;
     }

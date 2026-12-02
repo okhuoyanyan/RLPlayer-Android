@@ -239,8 +239,9 @@ final class NetworkMusicSource {
             BaiduMusicTransport.forget(removed.connection());
             ServerMusicTransport.forget(removed.connection());
         }
+        CloudAudioBuffer.forget(id);
         OfflineMusic.forget(context,id);
-        context.getSharedPreferences("cloud-options",0).edit().remove(id).apply();
+        context.getSharedPreferences("cloud-options",0).edit().remove(id).remove("offline."+id).apply();
         return true;
     }
 

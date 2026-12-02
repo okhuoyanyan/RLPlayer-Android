@@ -457,6 +457,9 @@ final class RemotePlaybackViews {
                 && host.remoteMode() && host.onNowPage() && id.equals(status().optString("id"));
         PlayerSheet sheet = new PlayerSheet(host, title());
         sheet.option(UiStrings.t("电脑曲目资料"), "", false, () -> trackFacts(track));
+        if (!id.isEmpty()) sheet.option(UiStrings.t("歌词字号与同步"), "", false, () -> {
+            if (current.getAsBoolean()) remoteLyrics.adjust(id);
+        });
         if (!id.isEmpty() && !RemoteSignalFacts.cd(track)) {
             if (mediaChoices.available()) {
                 sheet.option(UiStrings.t("选择电脑歌词"), "", false, () -> mediaChoices.select(id, false, current));

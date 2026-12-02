@@ -20,6 +20,15 @@ final class MediaHttp {
             .followSslRedirects(false).callTimeout(50, TimeUnit.SECONDS).build();
     private static final Pattern RANGE = Pattern.compile("bytes (\\d+)-(\\d+)/(\\d+)",Pattern.CASE_INSENSITIVE);
     interface Locator { Request locate(boolean refresh) throws IOException; }
+    static final class Busy extends IOException {
+        final int seconds;
+        Busy(String wait) {
+            super(UiStrings.t("服务繁忙，请稍后再试"));
+            int n;
+            try { n=Integer.parseInt(wait); } catch(NumberFormatException invalid){n=0;}
+            seconds=Math.max(n,0);
+        }
+    }
 
     static NetworkMusicTransport.TransportFailure fail(String message) {
         return new NetworkMusicTransport.TransportFailure(UiStrings.t(message));
@@ -35,8 +44,16 @@ final class MediaHttp {
     static JSONObject json(OkHttpClient client, Request request) throws IOException {
         check();
         try (Response response = client.newCall(request).execute()) {
+            if(response.code()==429 || response.code()>=500)throw new Busy(response.header("Retry-After","0"));
             if (response.code()==401 || response.code()==403) throw fail("授权失败或已过期，请重新登录");
-            if (!response.isSuccessful() || response.body()==null) throw fail("服务暂时无法访问，请检查地址和网络");
+            if (!response.isSuccessful() || response.body()==null) {
+                if (response.code() == 400 && request.url().host().equals("pan.baidu.com")
+                        && "listall".equals(request.url().queryParameter("method"))) {
+                    throw new Busy(response.header("Retry-After","10"));
+                }
+                throw new NetworkMusicTransport.TransportFailure(
+                        UiStrings.t("服务暂时无法访问，请检查地址和网络")+" (HTTP "+response.code()+")");
+            }
             return new JSONObject(new String(bounded(response.body().byteStream(), 16*1024*1024), StandardCharsets.UTF_8));
         } catch (JSONException e) { throw fail("服务器返回的资料格式不正确"); }
     }
@@ -82,8 +99,17 @@ final class MediaHttp {
                 if(pos<0 || size<0)throw new IOException();
                 if(pos>=length || size==0)return 0;
                 int count=(int)Math.min(Math.min(data.length,size),length-pos);
-                if(start<0 || pos<start || pos-start+count>window.length)
-                    refill(pos,(int)Math.min(Math.max(256*1024,count),length-pos));
+                if(start<0 || pos<start || pos-start+count>window.length){
+                    boolean consecutive=start>=0 && pos>=start && pos<=start+window.length;
+                    int wanted=consecutive ? Math.min(window.length*2,2*1024*1024) : 256*1024;
+                    int chunk=(int)Math.min(Math.max(Math.max(wanted,256*1024),count),length-pos);
+                    try {refill(pos,chunk);}
+                    catch(NetworkMusicTransport.TransportFailure invalid){throw invalid;}
+                    catch(IOException transientError){
+                        check();
+                        refill(pos,(int)Math.min(Math.max(count,256*1024),length-pos));
+                    }
+                }
                 System.arraycopy(window,(int)(pos-start),data,0,count);
                 return count;
             }

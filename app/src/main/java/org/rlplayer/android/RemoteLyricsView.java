@@ -140,6 +140,24 @@ final class RemoteLyricsView {
         main.post(clock);
     }
 
+    private String tuningKey(String id) {
+        var snapshot = remote.snapshot();
+        String endpoint = snapshot == null || snapshot.endpoint == null ? owner : snapshot.endpoint.address;
+        return "pc/" + android.net.Uri.encode(endpoint) + "/" + android.net.Uri.encode(id);
+    }
+
+    void adjust(String id) {
+        LyricTuning.show(host, tuningKey(id), () -> {
+            if (rows != null) rows.notifyDataSetChanged();
+            seekPreviewChanged();
+            if (host.outputService() != null) host.outputService().refreshLyricStyle();
+        });
+    }
+
+    private long totalOffset() {
+        return sourceOffsetMs + LyricTuning.offset(host,tuningKey(current));
+    }
+
     void chooseCurrentLyrics() {
         String id = current;
         if (!selectionAvailable()) return;
@@ -170,6 +188,7 @@ final class RemoteLyricsView {
             java.util.function.BooleanSupplier valid = () -> pane == surface && surface.isShowing()
                     && id.equals(current) && selectionAvailable();
             PlayerSheet options = new PlayerSheet(host, UiStrings.t("歌词选项"));
+            if (!id.isEmpty()) options.option(UiStrings.t("歌词字号与同步"), "", false, () -> adjust(id));
             if (online && !id.isEmpty() && document == null) options.option(UiStrings.t("重试"), "", false, () -> {
                 if (pane == surface && id.equals(current)) load(0);
             });
@@ -253,7 +272,7 @@ final class RemoteLyricsView {
         list.setOnItemClickListener((parent, row, index, id) -> {
             RemoteSignalFacts.Position media = currentPosition();
             if (media == null || document == null || !document.timed || index >= document.lines.size()) return;
-            seek.accept(media, Math.max(0, Math.min(media.duration(), (document.lines.get(index).timeMs - sourceOffsetMs) / 1000.0)));
+            seek.accept(media, Math.max(0, Math.min(media.duration(), (document.lines.get(index).timeMs - totalOffset()) / 1000.0)));
             follow.resume();
         });
     }
@@ -342,7 +361,7 @@ final class RemoteLyricsView {
         }
         if (changed || !coverRevision.equals(nextCover)) { coverRevision = nextCover; loadCover(); }
         if (changed || !lyricsRevision.equals(nextLyrics)) { lyricsRevision = nextLyrics; load(0); }
-        chooseLyrics.setVisibility(selectionAvailable() || inline == null && online && !current.isEmpty() && document == null
+        chooseLyrics.setVisibility(selectionAvailable() || inline == null && online && !current.isEmpty()
                 ? View.VISIBLE : View.GONE);
     }
 
@@ -425,7 +444,7 @@ final class RemoteLyricsView {
         note.setVisibility(message.isEmpty() ? View.GONE : View.VISIBLE);
         list.setVisibility(hasLyrics ? View.VISIBLE : View.GONE);
         if (retry != null) retry.setVisibility(!loading && !hasLyrics && online && !current.isEmpty() ? View.VISIBLE : View.GONE);
-        chooseLyrics.setVisibility(selectionAvailable() || inline == null && online && !current.isEmpty() && !hasLyrics
+        chooseLyrics.setVisibility(selectionAvailable() || inline == null && online && !current.isEmpty()
                 ? View.VISIBLE : View.GONE);
     }
 
@@ -448,7 +467,7 @@ final class RemoteLyricsView {
         updateTransport(belongs, position);
         if (document != null && document.timed) {
             if (position >= 0) {
-                long lyricPosition = position + sourceOffsetMs;
+                long lyricPosition = position + totalOffset();
                 active = document.active(lyricPosition);
                 if (active >= 0) word = document.lines.get(active).wordAt(lyricPosition);
             }
@@ -514,7 +533,7 @@ final class RemoteLyricsView {
             return;
         }
         LyricsFollow.text(row, line, active ? activeWord : null, ui.accent);
-        row.setTextSize(embedded ? ui.textSp(active ? 22 : 17) : active ? 24 : 18);
+        row.setTextSize(LyricTuning.size(host, embedded ? ui.textSp(active ? 22 : 17) : active ? 24 : 18));
         row.setTextColor(active ? (line.words.isEmpty() ? ui.accent : ui.ink) : ui.muted);
         row.setTypeface(active ? android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
                 : android.graphics.Typeface.DEFAULT);
