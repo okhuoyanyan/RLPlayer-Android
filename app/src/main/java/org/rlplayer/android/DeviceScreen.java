@@ -281,6 +281,7 @@ final class DeviceScreen {
                 wireless == null ? UiStrings.t("未连接")
                         : UiStrings.f("%1$s · 格式与系统音量", wirelessName == null ? UiStrings.t("蓝牙设备") : wirelessName.toString()),
                 () -> bluetoothMenu(bluetooth()));
+        host.line(choices,"device","录音与监听","本机或外部输入 · 定时 WAV", host.recorder::show);
         host.section(choices, UiStrings.t("网络与电脑"), null, null);
         host.line(choices, "pc", UiStrings.t("RLNet · 遥控电脑"), host.remoteSummary(), host::openRemote);
         host.line(choices, "cast", UiStrings.t("UPnP 投放"), UiStrings.t("播放手机音源 · 使用手机设置"),

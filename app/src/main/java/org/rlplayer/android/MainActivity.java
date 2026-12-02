@@ -86,6 +86,7 @@ public final class MainActivity extends Activity {
     };
     private long artworkRevision;
     private MusicLibrary library;
+    final RecorderPanel recorder=new RecorderPanel(this);
     final TagWritePanel tagFiles=new TagWritePanel(this);
     private PlaybackService service;
     String bankUsbKey(){return service==null?"":service.selectedUsbKey();}
@@ -292,6 +293,16 @@ public final class MainActivity extends Activity {
         castFocus = null;
         if (origin != null && shellRoot != null && !shellRoot.isInTouchMode() && origin.page().equals(renderedFocusPage))
             origin.anchor().restore(shellRoot);
+    }
+
+    @Override protected void onPause(){recorder.stop();super.onPause();}
+
+    @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants){
+        super.onRequestPermissionsResult(request,permissions,grants);
+        if(request==RecorderPanel.MIC){
+            if(grants.length>0&&grants[0]==android.content.pm.PackageManager.PERMISSION_GRANTED)recorder.inputs();
+            else toast("未开启麦克风权限，仍可管理已有录音");
+        }
     }
 
     @Override protected void onStop() {
@@ -1430,6 +1441,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int code, Intent data) {
         super.onActivityResult(request, code, data);
+        if(request==RecorderPanel.SAVE){
+            if(code==RESULT_OK&&data!=null)recorder.export(data.getData());
+            return;
+        }
         if(request>=TagWritePanel.PICK&&request<=TagWritePanel.EXPORT){
             if(code==RESULT_OK&&data!=null)tagFiles.result(request,data);
             return;
