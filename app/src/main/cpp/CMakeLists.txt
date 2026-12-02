@@ -3,8 +3,23 @@ project(rlplayer_dsp LANGUAGES CXX)
 
 if(ANDROID)
     add_library(rlplayer_dsp SHARED wav_render.cpp analysis_bridge.cpp jni_bridge.cpp flac_decode.cpp cue_waveform.cpp mp3_float_decode.cpp android_adreno_fir.cpp usb_exclusive.cpp)
+    set(AV_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../.tools/ffmpeg")
+    if(NOT EXISTS "${AV_ROOT}/libavformat.a")
+        message(FATAL_ERROR "Build the pinned local media libraries with tools/build_audio.py first")
+    endif()
+    set(BUILD_SHARED OFF CACHE BOOL "" FORCE)
+    set(BUILD_UTIL OFF CACHE BOOL "" FORCE)
+    add_subdirectory(vendor/mac-13.51 EXCLUDE_FROM_ALL)
+    set_target_properties(shared objects PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_include_directories(rlplayer_dsp SYSTEM PRIVATE vendor/mac-13.51/Source/MACLib vendor/mac-13.51/Source/Shared)
+    target_link_libraries(rlplayer_dsp PRIVATE MAC)
+    target_sources(rlplayer_dsp PRIVATE codec_bridge.cpp)
+    target_include_directories(rlplayer_dsp SYSTEM PRIVATE "${AV_ROOT}/include")
+    target_link_libraries(rlplayer_dsp PRIVATE "${AV_ROOT}/libavformat.a"
+        "${AV_ROOT}/libavcodec.a" "${AV_ROOT}/libavutil.a" z)
     target_link_libraries(rlplayer_dsp PRIVATE ${CMAKE_DL_LIBS})
     target_link_options(rlplayer_dsp PRIVATE
+        "-Wl,--exclude-libs,ALL"
         "-Wl,-z,max-page-size=16384"
         "-Wl,-z,common-page-size=16384"
     )

@@ -1231,7 +1231,8 @@ public final class MusicLibrary {
                     entry.put("duration", duration);
                     entry.put("rate", physical.sampleRate);
                     entry.put("bits", physical.bitsPerSample);
-                    entry.put("mime", audio.name.toLowerCase(Locale.ROOT).endsWith(".flac") ? "audio/flac" : "audio/wav");
+                    entry.put("mime", ContainerAudio.cue(physical) ? physical.mimeType
+                            : audio.name.toLowerCase(Locale.ROOT).endsWith(".flac") ? "audio/flac" : "audio/wav");
                     entry.put("artwork", physical.artwork == null ? "" : physical.artwork.getLastPathSegment());
                     entry.put("size", -1);
                     entry.put("modified", 0);

@@ -47,6 +47,7 @@ final class PlatformPcmDecoder {
     }
 
     static LocalAudio.PcmSource sourceFormat(Context context, Uri uri) {
+        if(ContainerAudio.supports(uri.toString(),""))return ContainerAudio.format(context,uri);
         MediaExtractor extractor = new MediaExtractor();
         try {
             extractor.setDataSource(context, uri, Collections.emptyMap());
@@ -66,6 +67,16 @@ final class PlatformPcmDecoder {
     }
 
     private static Decoded decode(Context context, Uri uri, File destination, int maxFrames) throws IOException {
+        if(ContainerAudio.supports(uri.toString(),""))return ContainerAudio.decode(context,uri,destination,maxFrames);
+        try{return systemDecode(context,uri,destination,maxFrames);}
+        catch(IOException unavailable){
+            if(unavailable instanceof java.io.InterruptedIOException||Thread.currentThread().isInterrupted()
+                    ||destination.length()>0)throw unavailable;
+            return ContainerAudio.decode(context,uri,destination,maxFrames);
+        }
+    }
+
+    private static Decoded systemDecode(Context context, Uri uri, File destination, int maxFrames) throws IOException {
         MediaExtractor extractor = new MediaExtractor();
         MediaCodec codec = null;
         try (RandomAccessFile wav = new RandomAccessFile(destination, "rw")) {

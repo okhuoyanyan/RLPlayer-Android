@@ -1229,7 +1229,7 @@ public final class PlaybackService extends Service {
 
     private boolean canKeepCueUsbFormat(MusicLibrary.Track track, UsbPlaybackTarget usb) throws IOException {
         if (local == null) return false;
-        LocalAudio.PcmSource input = local.sourcePcm(track.uri);
+        LocalAudio.PcmSource input = ContainerAudio.cue(track)?ContainerAudio.format(this,track.uri):local.sourcePcm(track.uri);
         if (input == null || input.floating) return false;
         try {
             return usb.chooseSourcePcm(input.rate, input.channels, input.bits, input.rate, 0)[1] == input.bits;
@@ -1353,18 +1353,27 @@ public final class PlaybackService extends Service {
                 throw new IOException(UiStrings.t("当前音源已达到 DSD1024，无法继续升频。"));
             if (options.dsd == 0 && !plannedCue.isEmpty() && (usb == null || canKeepCueUsbFormat(track, usb))) {
                 if (local == null) throw new IOException(UiStrings.t("无法创建 CUE 播放缓存"));
-                LocalAudio.Rendered rendered = local.renderCue(track.uri, plannedCue, startPosition, (timeline, plan) ->
+                Uri cueUri=track.uri;
+                String codec="";
+                if(ContainerAudio.cue(track)){
+                    decoded=File.createTempFile("cue-container-", ".wav",renderDir);
+                    codec=ContainerAudio.decode(this,track.uri,decoded,0).decoder;
+                    cueUri=Uri.fromFile(decoded);
+                }
+                final String cueCodec=codec;
+                LocalAudio.Rendered rendered = local.renderCue(cueUri, plannedCue, startPosition, (timeline, plan) ->
                         main.post(() -> {
                             if (!valid(currentTicket)) { plan.file.delete(); return; }
                             cueTimeline = timeline;
                             duration = timeline.duration(index);
+                            if(!cueCodec.isEmpty())plan.sourceFormat=cueCodec;
                             startPcm(currentTicket, plan, "", "", usb);
                         }));
                 main.post(() -> finishPcm(currentTicket, rendered, "", ""));
                 return;
             }
             boolean nativePcm = track.isCueTrack() || nativeFormat(track);
-            if (nativePcm || usb != null || options.requiresDsp() || preferFloat) {
+            if (nativePcm || ContainerAudio.supports(track) || usb != null || options.requiresDsp() || preferFloat) {
                 if (local == null) throw new IOException(UiStrings.t("无法创建本机音频缓存"));
                 Uri source = track.uri;
                 if (rawRequested && usb != null && usb.supportsNativeDsd() && !options.requiresDsp()
@@ -1443,9 +1452,10 @@ public final class PlaybackService extends Service {
                 } else {
                     decoded = File.createTempFile("platform-", ".wav", renderDir);
                     PlatformPcmDecoder.Decoded platform;
-                    try { platform = PlatformPcmDecoder.decode(this, source, decoded); }
+                    try { platform = ContainerAudio.supports(track)? ContainerAudio.decode(this,source,decoded,0)
+                            : PlatformPcmDecoder.decode(this, source, decoded); }
                     catch (IOException unavailable) {
-                        if (!preferFloat || options.requiresDsp() || Thread.currentThread().isInterrupted()
+                        if (ContainerAudio.supports(track) || !preferFloat || options.requiresDsp() || Thread.currentThread().isInterrupted()
                                 || unavailable instanceof java.io.InterruptedIOException) throw unavailable;
                         openSystem(currentTicket, track, "preferred_system_fallback");
                         return;

@@ -1626,7 +1626,8 @@ public final class MainActivity extends Activity {
                 source = Uri.fromFile(decoded);
             } else if (!PlaybackService.nativeFormat(task.track) && (!task.dsf() || FloatDecodePolicy.supports(task.track))) {
                 decoded = File.createTempFile("export-source-", ".wav", getCacheDir());
-                PlatformPcmDecoder.Decoded pcm = PlatformPcmDecoder.decode(this, source, decoded);
+                PlatformPcmDecoder.Decoded pcm=ContainerAudio.supports(task.track)?ContainerAudio.decode(this,source,decoded,0)
+                        :PlatformPcmDecoder.decode(this, source, decoded);
                 inputRate = pcm.rate;
                 source = Uri.fromFile(decoded);
             } else if (inputRate <= 0) inputRate = audio.sourceRate(source);

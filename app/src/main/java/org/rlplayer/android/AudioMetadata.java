@@ -164,6 +164,22 @@ final class AudioMetadata {
             if ("1".equals(compilation) || "true".equalsIgnoreCase(compilation)) result.compilation = true;
             else if ("0".equals(compilation) || "false".equalsIgnoreCase(compilation)) result.compilation = false;
         }
+        if (ContainerAudio.supports(name,mime) || lower.endsWith(".m4a") || ContainerAudio.supports(uri.toString(),result.mime)) {
+            try {
+                var info=ContainerAudio.inspect(context,uri,null,0);
+                result.sampleRate=info.getInt("rate");
+                result.bits=info.getInt("bits");
+                if(info.getLong("frames")>0)result.duration=info.getLong("frames")*1000/result.sampleRate;
+                result.title=value(info.optString("title"),result.title);
+                result.artist=value(info.optString("artist"),result.artist);
+                result.album=value(info.optString("album"),result.album);
+                result.albumArtist=value(info.optString("albumArtist"),result.albumArtist);
+                if(result.trackNumber==0)result.trackNumber=ordinal(info.optString("track"));
+                if(result.discNumber==0)result.discNumber=ordinal(info.optString("disc"));
+                if(!lower.endsWith(".m4a")||"alac".equals(info.optString("codec")))
+                    result.mime="audio/"+info.getString("codec");
+            } catch (IOException | org.json.JSONException ignored) { /* Report the exact failure when opening for playback. */ }
+        }
         if (result.sampleRate == 0) result.sampleRate = audioSampleRate(context, uri);
         return result;
     }
@@ -309,7 +325,7 @@ final class AudioMetadata {
     static boolean candidate(String name, String mime) {
         String lower = name.toLowerCase(Locale.ROOT);
         return mime.startsWith("audio/") || dsdName(name, mime)
-                || lower.matches(".*\\.(wav|wave|flac|mp3|aac|m4a|ogg|opus|aiff|aif|alac|amr|wma|mka)");
+                || lower.matches(".*\\.(wav|wave|flac|mp3|aac|m4a|ogg|opus|aiff|aif|alac|amr|wma|mka|ape|wv|tta|caf|mlp|thd)");
     }
 
     static boolean dsdName(String name, String mime) {

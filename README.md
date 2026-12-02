@@ -16,19 +16,30 @@
 
 本机歌曲长按菜单和播放页的更多菜单提供队列编辑与歌词微调。字号适用于整份曲库，时间偏移按曲目保存。音乐台的均衡器可在 16 个独立位置保存参数，再载入 A–D 任一组。加载会保留该组其他设置。
 
+音乐台的高级设置支持老录音降噪、低音量等响度补偿、耳机响应、交叉馈送和插值峰值保护。峰值保护在试听时扫描开头 10 秒，在导出时扫描全曲，最多降低 3 dB。耳机响应用与歌曲采样率相同的 WAV。
+
+本机曲目资料提供离线音质分析、同曲对齐比较、古典作品录音查询和可撤销的标签整理。歌词可在本机标注读音和繁简。除了日语假名，文字转换需要 Android 10 或更新版本。在线资料可按来源停用。AI 资料整理只在用户确认后向所选服务发送四项标签。诊断报告可在手机上预览和手动分享。
+
 ## 在 Windows 上编译
 
 准备 JDK 17，Android SDK Platform 35、Build Tools 35.0.0、NDK 27.0.12077973 和 CMake 3.22.1。设置 JAVA_HOME 和 ANDROID_HOME，选择仅含英文的工程路径。项目内置 Gradle 8.10.2 Wrapper，默认优先使用国内镜像，Gradle 下载文件经过 SHA-256 校验。
 
-含其他网盘的完整构建还需 Go 1.27.3 和 Python 3.11 或以上版本。在项目根目录的 PowerShell 执行以下命令。它只生成调试包和测试包，不连接手机也不自动播放。
+完整构建还需 Go 1.27.3、Python 3.12 或以上版本、Git 和能运行 gcc.exe 的 MinGW 工具链。将 MSYS2 的 usr/bin 目录设置为 RLP_MSYS_BIN，确保其中有 sh.exe、make.exe。音频组件只编译本地封装和编解码器，禁用网络协议。在项目根目录的 PowerShell 执行以下命令。它只生成调试包和测试包，不连接手机也不自动播放。
 
 ~~~powershell
+New-Item -ItemType Directory -Force -Path .tools | Out-Null
+if (!(Test-Path .tools\ffmpeg-9.0.tar.xz)) {
+    curl.exe -fsSL --retry 3 -o .tools\ffmpeg-9.0.tar.xz https://ffmpeg.org/releases/ffmpeg-9.0.tar.xz
+    if ($LASTEXITCODE -ne 0) { throw "FFmpeg 下载失败" }
+}
+python -B tools\build_audio.py .tools\ffmpeg-9.0.tar.xz
+if ($LASTEXITCODE -ne 0) { throw "编解码库构建失败" }
 python -B tools\build_openlist.py
 if ($LASTEXITCODE -ne 0) { throw "OpenList 构建失败" }
 .\gradlew.bat --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
 ~~~
 
-Go 编译产物和依赖许可保存在项目的 .tools 目录。修改 cloudcore 后需再次运行第一步。未构建组件的初始源码也可以单独编译基础播放器和百度网盘。
+Go 编译产物和依赖许可保存在项目的 .tools 目录。修改 cloudcore 后重新运行 build_openlist.py。音频组件是必需的，可用 SHA-256 与脚本一致的本地 FFmpeg 源码包离线构建。
 
 “其他网盘”提供 115、123、OneDrive 和 Google Drive 的 OpenList 在线授权，以及部分网盘自有应用的官方接口。阿里云盘、夸克、天翼云盘和中国移动云盘需要自己的开放平台权限或已有的 OpenList 服务器。迅雷云盘仅支持连接已挂载的服务器。驱动已经编译不代表各家的真实账号均已通过测试。
 
@@ -38,9 +49,12 @@ Go 编译产物和依赖许可保存在项目的 .tools 目录。修改 cloudcor
 
 正式包名为 org.rlplayer.android。仓库不含签名密钥和用户数据。开发编号不表示已发布或已通过真机验收。
 
-[Windows 公开项目](https://github.com/okhuoyanyan/RLPlayer2) 提供上游 DSP。安卓版保留了 3.4.0 的移植快照和修改说明，编译不依赖 Windows 源码目录。
+[Windows 公开项目](https://github.com/okhuoyanyan/RLPlayer2) 提供上游 DSP。安卓版保留了 3.4.0 的移植快照和 3.6.12 的音频分析代码及修改说明，编译不依赖 Windows 源码目录。
 
 - [GPL-3.0-or-later 许可正文](LICENSE) 和 [DSP 来源与修改](app/src/main/cpp/vendor/rlplayer-3.4.0/SOURCE-NOTICE.txt)
+- [Monkey’s Audio 13.51 来源和三条款 BSD 许可](app/src/main/assets/licenses/mac/NOTICE.txt)
+- [日语词典及 Kuromoji 声明](app/src/main/assets/licenses/kuromoji/NOTICE.txt)
+- [FFmpeg 音频库构建与重链接](tools/build_audio.py)。安装包附带 LGPL-2.1-or-later 许可，分发时应附上对应 FFmpeg 源码和本项目源码。
 - [dr_libs 声明](app/src/main/cpp/vendor/dr_libs/UPSTREAM.txt)
 - [网络依赖声明](app/src/main/assets/licenses/network/NOTICE.txt)
 - [OpenList 组件与安卓修改](cloudcore/NOTICE.txt) 和 [AGPL-3.0 许可](cloudcore/LICENSE)。含该组件的安装包应随附对应源码及许可。

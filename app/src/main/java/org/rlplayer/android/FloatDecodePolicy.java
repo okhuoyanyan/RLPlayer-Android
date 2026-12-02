@@ -328,7 +328,7 @@ final class FloatDecodePolicy {
         if (track == null || PlaybackService.nativeFormat(track)) return false;
         String mime = track.mimeType.toLowerCase(Locale.ROOT);
         String name = track.sourceName.toLowerCase(Locale.ROOT);
-        return mime.equals("audio/mpeg") || mime.equals("audio/mp4") || mime.equals("audio/aac")
+        return ContainerAudio.supports(track) || mime.equals("audio/mpeg") || mime.equals("audio/mp4") || mime.equals("audio/aac")
                 || mime.equals("audio/aac-adts") || mime.equals("audio/opus") || mime.equals("audio/ogg")
                 || mime.equals("audio/vorbis") || mime.equals("audio/alac") || mime.equals("audio/eac3")
                 || name.matches(".*\\.(mp3|m4a|aac|opus|ogg|oga|alac|eac3)$");

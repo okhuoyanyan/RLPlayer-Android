@@ -123,7 +123,8 @@ final class TrackAnalysis {
                         pcm=audio.render(uri,0,"").wav;tmp.add(pcm);
                     } else {
                         pcm=File.createTempFile("quality-",".wav",context.getCacheDir());tmp.add(pcm);
-                        PlatformPcmDecoder.decode(context,uri,pcm);
+                        if(ContainerAudio.supports(track))ContainerAudio.decode(context,uri,pcm,0);
+                        else PlatformPcmDecoder.decode(context,uri,pcm);
                     }
                     decoded[i]=true;
                     uri=Uri.fromFile(pcm);

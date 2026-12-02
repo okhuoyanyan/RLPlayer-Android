@@ -167,7 +167,8 @@ final class CueSheet {
     static boolean siblingAudio(String name) {
         String lower = name.toLowerCase(Locale.ROOT);
         return !name.contains("/") && !name.contains("\\") && !name.contains(":") && name.indexOf('\0') < 0
-                && (lower.endsWith(".wav") || lower.endsWith(".wave") || lower.endsWith(".flac"));
+                && (lower.endsWith(".wav") || lower.endsWith(".wave") || lower.endsWith(".flac")
+                || lower.matches(".*\\.(ape|wv|alac|m4a|aiff|aif|tta)"));
     }
 
     private static String value(String text) {

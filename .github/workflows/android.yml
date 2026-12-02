@@ -26,6 +26,10 @@ jobs:
         env:
           GOPROXY: https://proxy.golang.org
         run: python3 -B tools/build_openlist.py
+      - name: Build pinned audio codecs
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ffmpeg.tar.xz" https://ffmpeg.org/releases/ffmpeg-9.0.tar.xz
+          python3 -B tools/build_audio.py "$RUNNER_TEMP/ffmpeg.tar.xz"
       - name: Build ARM64 debug, device tests and unsigned release
         run: |
           ./gradlew --no-daemon -PrlpSandbox=true :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease

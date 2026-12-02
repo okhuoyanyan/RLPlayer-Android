@@ -56,7 +56,13 @@ public final class CueTrackSource {
         File staged = null;
         try {
             Uri src = track.uri;
-            ParcelFileDescriptor seekable = seekable(context, src);
+            if(ContainerAudio.cue(track)){
+                staged=File.createTempFile("cue-container-", ".wav", context.getCacheDir());
+                ContainerAudio.decode(context,src,staged,0);
+                src=Uri.fromFile(staged);
+            }
+            ParcelFileDescriptor seekable = staged==null ? seekable(context, src)
+                    : ParcelFileDescriptor.open(staged,ParcelFileDescriptor.MODE_READ_ONLY);
             if (seekable == null) {
                 staged = audio.stage(src, LocalAudio.MAX_RIFF_BYTES);
                 src = Uri.fromFile(staged);
