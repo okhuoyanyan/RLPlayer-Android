@@ -557,6 +557,19 @@ Java_org_rlplayer_android_NativeDsp_prepareClockPcm(JNIEnv* env, jclass, jint in
     }
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_org_rlplayer_android_NativeDsp_multilevel(JNIEnv* env, jclass, jint input, jint output, jint bits, jint multiple, jint order) {
+    try {
+        const rlplayer::android::ThreadCancellation cancellation(env);
+        rlplayer::android::multilevel_export(input, output, bits, multiple, order,
+                                             [&] { return cancellation.interrupted(); });
+    } catch (const rlplayer::android::RenderInterrupted& error) {
+        rlplayer::android::throw_java_io(env, error.what(), true);
+    } catch (const std::exception& error) {
+        rlplayer::android::throw_java_io(env, error.what());
+    }
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_org_rlplayer_android_NativeDsp_openClProbe(JNIEnv* env, jclass) {
     using namespace rlplayer::android;

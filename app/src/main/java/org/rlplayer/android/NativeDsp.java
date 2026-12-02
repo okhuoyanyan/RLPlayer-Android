@@ -78,6 +78,7 @@ final class NativeDsp {
             java.util.function.LongConsumer peakScanFrames, java.util.function.Consumer<String> initialFacts)
             throws IOException;
     static native String decodeDsdPcm(int inputFd, int outputFd, boolean familyBaseRate) throws IOException;
+    static native void multilevel(int in,int out,int bits,int multiple,int order) throws java.io.IOException;
     static native void prepareClockPcm(int input,int output,int rate,boolean canonical) throws IOException;
     static native void downmixStereoPcm(int inputFd, int outputFd, boolean flacLayout) throws IOException;
     static native String renderDsdCuePcm(int input, int output, long first, long end, int rate, boolean flac,

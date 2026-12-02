@@ -65,7 +65,11 @@ final class DeviceScreen {
         }
     };
 
+    private final ReceivePanel receive;
+    void endReceive(){receive.close();}
+
     DeviceScreen(MainActivity host) {
+        receive=new ReceivePanel(host);
         this.host = host;
         outputSettings = new OutputSettingsSheet(host);
         audio = host.getSystemService(AudioManager.class);
@@ -79,6 +83,7 @@ final class DeviceScreen {
     }
 
     void close() {
+        endReceive();
         access.close();
         host.unregisterReceiver(changes);
         if (audio != null) audio.unregisterAudioDeviceCallback(audioDevices);
@@ -228,6 +233,7 @@ final class DeviceScreen {
                     false, () -> bluetoothMenu(wireless));
         }
         host.section(sheet.body, UiStrings.t("网络与电脑"), null, null);
+        sheet.option("手机接收投放","临时接收指定电脑传来的 WAV",false,receive::show);
         sheet.option(UiStrings.t("UPnP 投放"), UiStrings.t("将手机音源投放到局域网播放器"), host.castActive(), host::openUpnpOutput);
         sheet.option(UiStrings.t("RLNet 投放电脑"), UiStrings.t("播放手机音源 · 使用手机处理设置"), false, host::castToComputer);
         sheet.option(UiStrings.t("遥控电脑版"), host.remoteSummary(), false, host::openRemote);

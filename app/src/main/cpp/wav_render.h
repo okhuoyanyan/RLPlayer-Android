@@ -101,6 +101,7 @@ std::string render_dsd(int input_fd, int output_fd, unsigned multiple,
 std::string probe_dsd(int input_fd);
 std::string decode_dsd_pcm(int input_fd, int output_fd, const std::function<bool()>& cancelled = {},
                            bool family_base_rate = false);
+void multilevel_export(int in, int out, unsigned bits, unsigned multiple, unsigned order, const std::function<bool()>& cancelled);
 void prepare_clock_pcm(int in,int out,unsigned rate,bool canonical,const std::function<bool()>& cancelled);
 void downmix_stereo_pcm(int input_fd, int output_fd, bool flac_layout, const std::function<bool()>& cancelled);
 struct DsdTranscodeMonitor {

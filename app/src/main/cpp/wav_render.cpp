@@ -3286,6 +3286,7 @@ std::string decode_dsd_pcm(int input_fd, int output_fd, const std::function<bool
 }
 
 #include "clock_pcm.inc"
+#include "multilevel_export.inc"
 
 void downmix_stereo_pcm(int input_fd, int output_fd, bool flac_layout, const std::function<bool()>& cancelled) {
     const auto wav = inspect_wav(input_fd, check_render_files(input_fd, output_fd).size);

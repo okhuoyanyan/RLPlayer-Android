@@ -2537,6 +2537,15 @@ public final class PlaybackService extends Service {
         publish();
     }
 
+    MusicLibrary.PlaybackCheckpoint beforeReceive() {
+        endEqPreview();
+        checkpoint(true);
+        var saved=new MusicLibrary.PlaybackCheckpoint(queue,new ArrayList<>(shuffled),index,position(),repeat,shuffle,
+                processing.multiplier,processing.absolute,processing.preset,processing.effects.toString());
+        repeat=REPEAT_OFF;shuffle=false;
+        return saved;
+    }
+
     void beginDiagnosticQueue() {
         if (diagnosticQueue) return;
         diagnosticUsbSelection = usbSelection;
@@ -2588,7 +2597,7 @@ public final class PlaybackService extends Service {
     private void checkpoint(boolean structure, long position) {
         if (library == null || diagnosticQueue) return;
         // PC library tracks are transient and do not exist in the local catalog.
-        if (queue.stream().anyMatch(track -> RemoteLibraryAudio.owns(track.uri))) return;
+        if (queue.stream().anyMatch(track -> RemoteLibraryAudio.owns(track.uri) || track.id.startsWith("lan:"))) return;
         skipTeardownCheckpoint = false;
         lastCheckpoint = SystemClock.elapsedRealtime();
         try {
@@ -2601,7 +2610,7 @@ public final class PlaybackService extends Service {
     }
 
     private void rememberPlayed() {
-        if (!diagnosticQueue && !recorded && current() != null && !RemoteLibraryAudio.owns(current().uri)
+        if (!diagnosticQueue && !recorded && current() != null && !current().id.startsWith("lan:") && !RemoteLibraryAudio.owns(current().uri)
                 && position() > 0) {
             recorded = true;
             try {

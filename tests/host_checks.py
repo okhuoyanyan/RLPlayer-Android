@@ -1,4 +1,4 @@
-"""Run ten offline JVM checks after compiling the debug app. Never use phone accounts."""
+"""Run offline JVM checks after compiling the debug app. Never use phone accounts."""
 from pathlib import Path
 import hashlib
 import os
@@ -17,7 +17,7 @@ tests = [
     "LocalLyricsContract", "CueTimelineContract", "EqPresetTextChecks",
     "QueueTransitionContract", "RlNetFramesChecks", "SharedOutputClockContract",
     "DspHintSessionContract", "ProcessedDsdStartupPolicyContract",
-    "HeadphoneCatalogContract", "DspHintGpuStartupContract",
+    "HeadphoneCatalogContract", "DspHintGpuStartupContract", "ReceiverSoapChecks", "BatchFilesChecks",
 ]
 scratch = root / ".tools/tmp"
 assert scratch.resolve() == scratch

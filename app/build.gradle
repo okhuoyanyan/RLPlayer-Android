@@ -13,8 +13,8 @@ android {
         applicationId 'org.rlplayer.android'
         minSdk 26
         targetSdk 35
-        versionCode 63
-        versionName '0.8.2-dev'
+        versionCode 64
+        versionName '0.8.3-dev'
         manifestPlaceholders = [playerLabel: 'RLPlayer']
         testInstrumentationRunner 'org.rlplayer.android.DeviceChecks'
 

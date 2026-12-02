@@ -46,6 +46,7 @@ public final class MainActivity extends Activity {
     static final int FILES = 11, DIRECTORY = 12, EXPORT = 13, TRANSFER = 14, EQ_IMPORT = 16, HEADPHONE_IMPORT = 17, IR_IMPORT = 65;
     static final String SCREEN_DIRECTION_KEY = ScreenDirection.KEY;
     private static final int STUDIO_PCM_FILE = 61, STUDIO_DSD_FILE = 62, LOCAL_COVER_IMAGE = 63, CAST_SCREEN = 64;
+    private static final int BATCH_EXPORT_DIRECTORY = 66;
     private static final int[] NAV_SCREENS = {FAVORITES, LISTEN, LIBRARY, STUDIO};
     private static final String[] NAV_NAMES = {"我的最爱", "聆听", "曲库", "音乐台"};
     private static final String[] NAV_ICONS = {"heart", "listen", "library", "studio"};
@@ -138,6 +139,7 @@ public final class MainActivity extends Activity {
     private boolean awaitingStudioDsd;
     private volatile boolean closed;
     private ExportTask pendingExport;
+    private BatchExportTask pendingBatchExport;
     private String evidence = "", shownPlayback = "", lastError = "", lastRouteNotice = "";
     private SeekBar seek;
     private TextView clockPosition, clockDuration, nowStatus, remoteHeader;
@@ -306,6 +308,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onStop() {
+        if(deviceScreen!=null)deviceScreen.endReceive();
         visible = false;
         finishPcPlaybackWatch();
         remoteViews.closePhoneSourcePreparation();
@@ -319,6 +322,8 @@ public final class MainActivity extends Activity {
         closeSettings();
         if (destinationSheet != null) destinationSheet.dismiss();
         abandonExport();
+        if (pendingBatchExport != null) pendingBatchExport.export.cancel();
+        if (batchExportStatus != null) batchExportStatus.dismiss();
         library.removeListener(onLibraryChange);
         MetadataRepository.get(this).removeAlbumCoverListener(onAlbumCoverChange);
         if (service != null) {
@@ -486,7 +491,19 @@ public final class MainActivity extends Activity {
             case LISTEN: listen(); break;
             case LIBRARY: libraryScreen.render(content); break;
             case FAVORITES: libraryScreen.favorites(content); break;
-            case STUDIO: studio.render(content); break;
+            case STUDIO:
+                studio.render(content);
+                if (studioModeActive() && pageScroll != null && pageScroll.getChildAt(0) instanceof LinearLayout) {
+                    LinearLayout page = (LinearLayout) pageScroll.getChildAt(0);
+                    LinearLayout exports = ui.stack();
+                    exports.addView(ui.chip(UiStrings.t("批量导出音频"), false, this::chooseBatchExport));
+                    if (pendingBatchExport != null)
+                        exports.addView(ui.chip(UiStrings.t("取消导出"), false, this::cancelExport));
+                    if (pendingBatchExport!=null)hint(exports,batchExportSummary);
+                    else if(!batchExportSummary.isEmpty())exports.addView(ui.chip("上次导出结果",false,this::batchResults));
+                    page.addView(exports, 0);
+                }
+                break;
             case DEVICES: deviceScreen.render(content); break;
             case NOW: nowPlaying(); break;
             case DETAIL: libraryScreen.detail(content); break;
@@ -1488,6 +1505,24 @@ public final class MainActivity extends Activity {
             } else if (destination != null) worker.execute(() -> deletePartialExport(destination));
             return;
         }
+        if (request == BATCH_EXPORT_DIRECTORY) {
+            BatchExportTask batch = pendingBatchExport;
+            if (batch == null || !batch.choosingDirectory) return;
+            batch.choosingDirectory = false;
+            Uri directory = code == RESULT_OK && data != null ? data.getData() : null;
+            if (directory == null || batch.export.cancelled()) {
+                finishBatchExport(batch, UiStrings.t("已取消批量导出"));
+            } else {
+                batchExportSummary = UiStrings.t("正在准备批量导出…");
+                refreshStudio();
+                batchExportStatus = dialog().setTitle(UiStrings.t("批量导出音频")).setMessage(batchExportSummary)
+                        .setNegativeButton(UiStrings.t("取消导出"), (dialog, item) -> cancelExport()).create();
+                batchExportStatus.setOnCancelListener(dialog -> cancelExport());
+                batchExportStatus.show();
+                worker.execute(() -> runBatchExport(batch, directory));
+            }
+            return;
+        }
         if (code != RESULT_OK || data == null) return;
         Uri uri = data.getData();
         if (request == DIRECTORY && uri != null) {
@@ -1524,6 +1559,138 @@ public final class MainActivity extends Activity {
             dialog.dismiss(); export(tracks.get(index), dsd);
         });
         dialog.show();
+    }
+
+    private PlayerDialog batchExportStatus;
+    private String batchExportSummary = "";
+
+    private void batchResults(){
+        dialog().setTitle("批量导出结果").setMessage(batchExportSummary).setNegativeButton("关闭",null).show();
+    }
+
+    private void chooseBatchExport() {
+        dialog().setTitle("批量导出音频").setItems(new String[]{"WAV 或 DSF · 当前参数组","离线多电平实验文件"},
+                (d,i)->{if(i==0)chooseBatchTracks(null);else MultilevelExport.choose(this,this::chooseBatchTracks);}).show();
+    }
+
+    private void chooseBatchTracks(MultilevelExport experiment) {
+        if (exportPending()) { toast(UiStrings.t("已有导出任务正在进行。")); return; }
+        PlaybackService.State state = playback();
+        if (state == null || state.queue.isEmpty()) {
+            toast(UiStrings.t("请先把要导出的歌曲加入播放队列。"));
+            return;
+        }
+        StudioBank settings = studioSettings(bank);
+        List<MusicLibrary.Track> queue = new ArrayList<>(state.queue);
+        List<String> titles = new ArrayList<>();
+        for (MusicLibrary.Track track : queue)
+            titles.add(track.title + (track.artist.isEmpty() ? "" : " · " + track.artist));
+        android.widget.ListView choices = new android.widget.ListView(this);
+        choices.setAdapter(new android.widget.ArrayAdapter<>(this, android.R.layout.simple_list_item_multiple_choice, titles));
+        choices.setChoiceMode(android.widget.ListView.CHOICE_MODE_MULTIPLE);
+        choices.setOnItemClickListener((parent, view, index, id) -> {
+            if (choices.getCheckedItemCount() > BatchAudioExport.LIMIT) {
+                choices.setItemChecked(index, false);
+                toast(UiStrings.f("每批最多选择 %1$s 首", BatchAudioExport.LIMIT));
+            }
+        });
+        String format = settings.dsdMode ? "DSF · DSD" + settings.dsdMultiple : "WAV";
+        dialog().setTitle(UiStrings.t("从播放队列选择歌曲"))
+                .setMessage((experiment==null?format+" · 使用当前参数组":experiment.name()+" · 固定实验设置")+" · 最多 "+BatchAudioExport.LIMIT+" 首")
+                .setView(choices).setNegativeButton(UiStrings.t("取消"), null)
+                .setPositiveButton(UiStrings.t("选择保存目录"), (dialog, item) -> {
+                    List<MusicLibrary.Track> selected = new ArrayList<>();
+                    android.util.SparseBooleanArray checked = choices.getCheckedItemPositions();
+                    for (int index = 0; index < checked.size(); index++)
+                        if (checked.valueAt(index)) selected.add(queue.get(checked.keyAt(index)));
+                    startBatchExport(selected, settings,experiment);
+                }).show();
+    }
+
+    private void startBatchExport(List<MusicLibrary.Track> tracks, StudioBank settings,MultilevelExport experiment) {
+        if (exportPending()) { toast(UiStrings.t("已有导出任务正在进行。")); return; }
+        if (tracks.isEmpty()) { toast(UiStrings.t("至少选择一首歌曲。")); return; }
+        if (tracks.size() > BatchAudioExport.LIMIT) {
+            toast(UiStrings.f("每批最多选择 %1$s 首", BatchAudioExport.LIMIT));
+            return;
+        }
+        BatchExportTask task = new BatchExportTask(tracks, settings,experiment);
+        pendingBatchExport = task;
+        batchExportSummary = UiStrings.t("等待选择导出目录…");
+        refreshStudio();
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                            | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION), BATCH_EXPORT_DIRECTORY);
+        } catch (android.content.ActivityNotFoundException error) {
+            finishBatchExport(task, UiStrings.t("此设备无法选择保存目录。"));
+        }
+    }
+
+    private void runBatchExport(BatchExportTask task, Uri destination) {
+        if (!task.export.begin()) {
+            main.post(() -> finishBatchExport(task, UiStrings.t("已取消批量导出")));
+            return;
+        }
+        int completed = 0, failed = 0;
+        StringBuilder details = new StringBuilder();
+        int total = task.tracks.size();
+        try {
+            BatchAudioExport.Directory directory = BatchAudioExport.documentTree(getContentResolver(), destination);
+            for (int index = 0; index < total && !task.export.cancelled(); index++) {
+                MusicLibrary.Track track = task.tracks.get(index);
+                String progress = UiStrings.f("正在处理 %1$s / %2$s · %3$s", index + 1, total, track.title);
+                main.post(() -> updateBatchExport(task, progress));
+                File rendered = null;
+                try {
+                    if (task.experiment==null && task.settings.dsdMode && (!eligibleDsfInput(track) || track.sourceDsdLevel >= task.settings.dsdMultiple))
+                        throw new java.io.IOException(UiStrings.t("音源不支持所选的 DSF 倍率"));
+                    rendered = task.experiment!=null?task.experiment.render(this,track):
+                            renderExport(new ExportTask(track, task.settings,
+                            task.settings.dsdMode ? task.settings.dsdMultiple : 0, false)).wav;
+                    task.export.checkCancelled();
+                    String saving = UiStrings.f("正在保存 %1$s / %2$s · %3$s", index + 1, total, track.title);
+                    main.post(() -> updateBatchExport(task, saving));
+                    String name = task.experiment!=null?task.export.saveExperiment(rendered,directory,track.title,task.experiment):
+                            task.export.save(rendered, directory, track.title,
+                            task.settings.dsdMode ? task.settings.dsdMultiple : 0);
+                    completed++;
+                    details.append('\n').append(UiStrings.f("已保存 · %1$s", name));
+                } catch (Exception | LinkageError error) {
+                    if (task.export.cancelled() && !(error instanceof BatchAudioExport.IncompleteFile)) break;
+                    failed++;
+                    details.append('\n').append(UiStrings.f("失败 · %1$s · %2$s", track.title, message(error)));
+                } finally {
+                    if (rendered != null) rendered.delete();
+                }
+            }
+        } catch (Exception error) {
+            details.append('\n').append(UiStrings.f("无法打开导出目录 · %1$s", message(error)));
+        } finally {
+            task.export.end();
+        }
+        String summary = (task.export.cancelled() ? UiStrings.t("批量导出已取消") : UiStrings.t("批量导出已结束"))
+                + "\n" + UiStrings.f("已保存 %1$s 首 · 失败 %2$s 首 · 未完成 %3$s 首", completed, failed, total - completed - failed);
+        main.post(() -> finishBatchExport(task, summary + details));
+    }
+
+    private void updateBatchExport(BatchExportTask task, String progress) {
+        if (closed || pendingBatchExport != task || task.export.cancelled()) return;
+        batchExportSummary = progress;
+        if (batchExportStatus != null && batchExportStatus.isShowing()) batchExportStatus.setMessage(progress);
+        else refreshStudio();
+    }
+
+    private void finishBatchExport(BatchExportTask task, String summary) {
+        if (closed || pendingBatchExport != task) return;
+        pendingBatchExport = null;
+        if (batchExportStatus != null) {
+            batchExportStatus.dismiss();
+            batchExportStatus = null;
+        }
+        batchExportSummary = summary;
+        refreshStudio();
+        if (visible) toast(summary.split("\n", 2)[0]);
     }
 
     MusicLibrary.Track pcmStudioSource() { return current(); }
@@ -1606,7 +1773,7 @@ public final class MainActivity extends Activity {
     }
     private void export(MusicLibrary.Track track, boolean dsf, boolean toCast, StudioBank settings) {
         if (track == null) { toast(UiStrings.t("先选择一首曲目。")); return; }
-        if (pendingExport != null) { toast(UiStrings.t("已有导出任务，可在数字音乐台查看进度或取消。")); return; }
+        if (exportPending()) { toast(UiStrings.t("已有导出任务，可在数字音乐台查看进度或取消。")); return; }
         if (dsf && !eligibleDsfInput(track)) {
             toast(UiStrings.t("请选择 44.1 / 48 kHz 同族采样率的可解码音源，或 DSF / DFF。")); return;
         }
@@ -1640,6 +1807,25 @@ public final class MainActivity extends Activity {
 
     private void prepareExport(ExportTask task) {
         if (!task.begin()) return;
+        try {
+            LocalAudio.Rendered result = renderExport(task);
+            main.post(() -> {
+                if (closed || pendingExport != task || task.cancelled) { result.wav.delete(); return; }
+                task.file = result.wav;
+                task.facts = result.facts;
+                evidence = task.toCast ? UiStrings.t("音频已生成 · 选择接收端") : UiStrings.t("音频已生成 · 选择保存位置");
+                closeExportStatus();
+                refreshStudio();
+                offerSave();
+            });
+        } catch (Exception | LinkageError error) {
+            main.post(() -> finishExport(task, task.cancelled ? UiStrings.t("已取消导出") : UiStrings.f("导出失败 · %1$s", message(error))));
+        } finally {
+            task.end();
+        }
+    }
+
+    private LocalAudio.Rendered renderExport(ExportTask task) throws Exception {
         File decoded = null;
         try {
             Uri source = task.track.uri;
@@ -1660,22 +1846,10 @@ public final class MainActivity extends Activity {
             org.json.JSONObject effects = task.toCast
                     ? ReplayGain.playback(this, task.track, task.settings.playbackEffects(), task.dsdMultiple)
                     : task.settings.effects;
-            LocalAudio.Rendered result = task.dsf() ? audio.renderDsd(source, task.dsdMultiple, effects)
+            return task.dsf() ? audio.renderDsd(source, task.dsdMultiple, effects)
                     : audio.render(source, rate, task.settings.preset, effects);
-            main.post(() -> {
-                if (closed || pendingExport != task || task.cancelled) { result.wav.delete(); return; }
-                task.file = result.wav;
-                task.facts = result.facts;
-                evidence = task.toCast ? UiStrings.t("音频已生成 · 选择接收端") : UiStrings.t("音频已生成 · 选择保存位置");
-                closeExportStatus();
-                refreshStudio();
-                offerSave();
-            });
-        } catch (Exception | LinkageError error) {
-            main.post(() -> finishExport(task, task.cancelled ? UiStrings.t("已取消导出") : UiStrings.f("导出失败 · %1$s", message(error))));
         } finally {
             if (decoded != null) decoded.delete();
-            task.end();
         }
     }
 
@@ -1772,6 +1946,17 @@ public final class MainActivity extends Activity {
     }
 
     void cancelExport() {
+        BatchExportTask batch = pendingBatchExport;
+        if (batch != null) {
+            batch.export.cancel();
+            if (batch.choosingDirectory) {
+                finishBatchExport(batch, UiStrings.t("已取消批量导出"));
+            } else {
+                batchExportSummary = UiStrings.t("正在取消并清理未完成文件…");
+                refreshStudio();
+            }
+            return;
+        }
         ExportTask task = pendingExport;
         if (task == null || task.cancelled) return;
         task.cancel();
@@ -1930,7 +2115,7 @@ public final class MainActivity extends Activity {
     StudioBank studioSettings(int slot) { return studio.resolveLegacyBackend(StudioBank.load(preferences, slot)); }
     StudioBank activeSettings() { return StudioBank.loadActive(preferences); }
     String exportEvidence() { return evidence; }
-    boolean exportPending() { return pendingExport != null; }
+    boolean exportPending() { return pendingExport != null || pendingBatchExport != null; }
     boolean dsfMode() { return studioSettings(bank).dsdMode; }
     void selectStudioMode(StudioBank settings) {
         if (!studioModeActive()) return;
@@ -2647,6 +2832,20 @@ public final class MainActivity extends Activity {
                 : track.mimeType.replace("audio/", "").replace("x-", "").toUpperCase(Locale.ROOT);
         if (track.sourceDsdLevel > 0) return mime + " · DSD" + track.sourceDsdLevel + " · " + dsdRate(track.sourceDsdRate);
         return mime + " · " + (track.bitsPerSample > 0 ? UiStrings.f("%1$s 位 · ", track.bitsPerSample) : "") + rate(track.sampleRate);
+    }
+
+    private static final class BatchExportTask {
+        final List<MusicLibrary.Track> tracks;
+        final StudioBank settings;
+        final BatchAudioExport export = new BatchAudioExport();
+        boolean choosingDirectory = true;
+
+        final MultilevelExport experiment;
+        BatchExportTask(List<MusicLibrary.Track> tracks, StudioBank settings,MultilevelExport experiment) {
+            this.experiment=experiment;
+            this.tracks = tracks;
+            this.settings = settings;
+        }
     }
 
     private static final class ExportTask {
