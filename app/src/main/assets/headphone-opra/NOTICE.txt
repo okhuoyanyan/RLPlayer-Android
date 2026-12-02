@@ -1,0 +1,11 @@
+OPRA 离线耳机目录 / OPRA Offline Headphone Catalog
+
+型号索引原样来自 RLPlayer PC 3.4.0 data/opra_index.json（见构建源 OPRA-NOTICE.txt，获取日期 2026-10-23）。
+预设来自 Open Profiles for Revealing Audio (OPRA) 及各条目保留的署名作者。原始快照：
+https://github.com/opra-project/OPRA/blob/0b88ecd4e2bef7cf69fd5d50f1d06fb586c10865/dist/database_v1.jsonl
+SHA-256: 5c4cf9e2f71c696bf4fc5b4d1a46c57f31c6d0041552c2146fcd1413596fd210
+项目主页：https://github.com/opra-project/OPRA
+
+安卓整理方式：按 PC 索引中的型号筛选已发布 EQ，取出 EQ 原始记录，按型号分组和分片。未修改测量数据、参数精度或各测量作者署名。
+数据及此分组版按 Creative Commons Attribution-ShareAlike 4.0 International（CC BY-SA 4.0）提供。
+完整上游许可证见同目录 LICENSE-OPRA.md 或 https://creativecommons.org/licenses/by-sa/4.0/。

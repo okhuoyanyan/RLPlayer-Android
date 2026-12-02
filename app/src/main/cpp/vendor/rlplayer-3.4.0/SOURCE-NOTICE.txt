@@ -1,0 +1,39 @@
+RLPlayer 3.4.0 DSP source import
+
+Source snapshot
+  RLPlayer 3.4.0 Windows release working source under _development/RLPlayer-3.4.0.
+  Upstream project https://github.com/okhuoyanyan/RLPlayer2
+  upstream-sha256.json identifies each original imported file by SHA-256.
+  Paths are relative to upstream src/, except the root license and notices.
+
+Port changes
+  dsp/filter_cache.h selects filter_cache_disabled.h with RLPLAYER_OFFLINE_PORT.
+  This disables desktop disk cache lookup, writes and locks. The original
+  resampler still designs all taps in memory and runs the same CPU pipeline.
+  platform/dynlib.h selects dynlib_disabled.h with the same macro. This removes
+  desktop dynamic GPU backend loading in the Android offline PCM target.
+  engine/pipeline.h adds optional Android per-render phase mix and pre-quantizer
+  peak/clip observation under RLPLAYER_OFFLINE_PORT. FIFO drain can return the
+  same observations. The original preset table, filter design, gain, PEQ,
+  crossfeed, resampler, PCM shapers and SDM arithmetic remain upstream.
+  audio/wav.h adds an optional interleaved double buffer under
+  RLPLAYER_OFFLINE_PORT. Android reads IEEE binary32 into that buffer by exact
+  widening and reads binary64 directly. PCM processing consumes those samples
+  through Pipeline::process; direct and reduced-rate monitors quantize only
+  at their integer output width. Integer source handling retains the PC path.
+  Android exposes separate PCM WAV rendering and bounded offline DSD64/DSF
+  export. The wrapper writes the same DSF chunk layout in streaming blocks.
+  For DSD listening the Android wrapper uses the original SDM and decimator
+  with the PC reference headroom and a linked one-block lookahead envelope.
+  DSF export retains the original measured-peak headroom and bit sequence.
+  For DSD64/128 input it adapts the original DSF/DFF block layout to bounded
+  file-descriptor reads and uses the original FIR Narrow decimator and WAV
+  sample quantization as in the Windows offline exporter.
+  dsp/resampler.h lets the Android wrapper supply exact two-limb accumulators
+  only in the existing safe Q24 × Q62 integer upsampling branch. Converted
+  output uses the original fixed_to_double. Failed dispatches use the original
+  CPU path. dsp/design_control.h exposes the existing checkpoints to native
+  per-job interruption. Other PCM/SDM calculations remain in upstream code.
+
+The upstream project licenses its code GPL-3.0-or-later. See LICENSE and the
+preserved attribution and component notes in THIRD-PARTY-NOTICES.txt.

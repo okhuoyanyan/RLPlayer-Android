@@ -1,0 +1,12 @@
+dr_flac 0.13.5 from the dr_libs project by David Reid.
+Source: https://github.com/mackron/dr_libs/blob/09e1d68709127b32e74c0029e04198df6ee0b4b2/dr_flac.h
+SHA-256: bd569c910a7c465e481fd50af84e2871e81e2154e30ac510d98f953cc0d5a546
+The original, unmodified header contains its public-domain dedication and MIT No Attribution alternative.
+
+dr_mp3.h is the unmodified upstream dr_libs revision 7f032b984ae5dd3ab8a58721375aca9200f91965
+(version 0.7.5 development snapshot).
+https://github.com/mackron/dr_libs/blob/7f032b984ae5dd3ab8a58721375aca9200f91965/dr_mp3.h
+SHA-256 BD539C0CAFEE96A73B6075607AA3CAAE375CA1EDA7EEB8479B87B33B16212570
+Licensed under MIT-0 (included at the end of the header). dr_mp3 derives from
+minimp3, as credited by upstream. The Android wrapper defines DR_MP3_FLOAT_OUTPUT
+so the MP3 synthesis produces float directly, before any integer quantization.

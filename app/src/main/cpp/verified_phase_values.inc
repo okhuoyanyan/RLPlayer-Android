@@ -1,0 +1,13 @@
+// Measured with two 24-bit inputs, peak difference at most 1 LSB.
+    {44100, 176400, "poly-sinc-long-ip", 0},
+    {44100, 176400, "poly-sinc-long-ip", 0.5},
+    {44100, 176400, "poly-sinc-long-ip", 0.75},
+    {44100, 176400, "poly-sinc-long-ip", 0.8},
+    {44100, 176400, "poly-sinc-long-ip", 0.9},
+    {44100, 176400, "poly-sinc-long-ip", 1},
+    {48000, 192000, "poly-sinc-long-ip", 0},
+    {48000, 192000, "poly-sinc-long-ip", 0.5},
+    {48000, 192000, "poly-sinc-long-ip", 0.75},
+    {48000, 192000, "poly-sinc-long-ip", 0.8},
+    {48000, 192000, "poly-sinc-long-ip", 0.9},
+    {48000, 192000, "poly-sinc-long-ip", 1},
