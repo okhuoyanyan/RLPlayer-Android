@@ -587,6 +587,9 @@ final class LibraryScreen {
             options=java.util.Arrays.copyOf(options,10);
             options[9]=UiStrings.t("离线缓存");
         }
+        int reading = options.length;
+        options = java.util.Arrays.copyOf(options, reading+1);
+        options[reading] = "歌词读音与繁简";
         int extra = options.length;
         options = java.util.Arrays.copyOf(options, extra + (activity.castActive() ? 1 : 4));
         options[extra] = UiStrings.t("歌词字号与同步");
@@ -596,6 +599,7 @@ final class LibraryScreen {
             options[extra + 3] = UiStrings.t("播放队列");
         }
         activity.dialog().setTitle(track.title).setItems(options, (dialog, index) -> {
+            if (index == reading) { if (valid.getAsBoolean()) activity.lyricReading(track); return; }
             if (index >= extra) {
                 if (!valid.getAsBoolean()) return;
                 if (index == extra) { activity.adjustLyrics(track); return; }

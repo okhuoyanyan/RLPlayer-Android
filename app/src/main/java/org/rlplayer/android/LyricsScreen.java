@@ -48,6 +48,11 @@ final class LyricsScreen {
     private PlayerUi.Icon transport;
     private MusicLibrary.Track opened, pending;
     private LocalLyrics document;
+    private LocalLyrics convertedDocument;
+    private int readingMode;
+    private java.util.Map<String,String> readings=java.util.Collections.emptyMap();
+    private java.util.concurrent.Future<?> conversion;
+    private long conversionRevision;
     private MetadataRepository.Request lookup;
     private boolean saved, busy, searching, following;
     private int active = -1, revision;
@@ -59,7 +64,7 @@ final class LyricsScreen {
     private PlayerUi palette;
 
     LyricsScreen(MainActivity activity) { this.activity = activity; }
-    void close() { dismissCurrentDialog(); detachInline(); if (lookup != null) lookup.cancel(); disk.shutdown(); }
+    void close() { if(conversion!=null)conversion.cancel(true); dismissCurrentDialog(); detachInline(); if (lookup != null) lookup.cancel(); disk.shutdown(); }
     private boolean open() { return dialog != null || inline != null; }
     boolean followsPlayback() { return open() && document != null && document.timed; }
     boolean currentDialog() { return dialog != null && dialog.isShowing() && following; }
@@ -345,11 +350,49 @@ final class LyricsScreen {
         MusicLibrary.Track track = opened;
         if (document == null && !searching && !busy) pane.option(UiStrings.t("重试"), "", false, this::search);
         pane.option(UiStrings.t("导入本机歌词"), "", false, () -> pick(track));
+        pane.option("读音与繁简",LyricReading.LABELS[LyricReading.mode(activity,track.id)],false,()->reading(track));
         pane.option(UiStrings.t("歌词字号与同步"), "", false, () -> adjust(track));
         pane.option(UiStrings.t("选择封面"), "", false, () -> activity.chooseLocalCover(track,
                 () -> open() && opened == track));
         pane.option(UiStrings.t("桌面与通知歌词"), UiStrings.t("悬浮歌词、贴顶歌词与系统播放卡片"), false, this::surfaces);
         pane.present();
+    }
+
+    void reading(MusicLibrary.Track track) {
+        activity.dialog().setTitle("保留原文 · 离线标注（读音仅供参考）")
+                .setSingleChoiceItems(LyricReading.LABELS,LyricReading.mode(activity,track.id),(d,i)->{
+                    d.dismiss();LyricReading.set(activity,track.id,i);
+                    if (opened!=null && track.id.equals(opened.id)) renderLines();
+                }).setNegativeButton("取消",null).show();
+    }
+
+    private void prepareReading(LocalLyrics value) {
+        int mode=LyricReading.mode(activity,opened.id);
+        if(convertedDocument==value && readingMode==mode)return;
+        if(conversion!=null)conversion.cancel(true);
+        long revision=++conversionRevision;
+        readings=java.util.Collections.emptyMap();
+        convertedDocument=value;readingMode=mode;
+        if(value==null || mode==0)return;
+        String song=opened.id;
+        conversion=disk.submit(()->{
+            try {
+                var mapped=LyricReading.convert(value,mode);
+                main.post(()->{
+                    if(revision!=conversionRevision||activity.closed())return;
+                    readings=mapped;
+                    if(open())renderLines();
+                });
+            } catch(InterruptedException ignored){Thread.currentThread().interrupt();}
+            catch(Exception | LinkageError error){
+                main.post(()->{
+                    if(revision!=conversionRevision || activity.closed())return;
+                    LyricReading.set(activity,song,0);
+                    activity.toast("无法标注，已保留原文 · "+error.getMessage());
+                    if(open())renderLines();
+                });
+            }
+        });
     }
 
     void adjust(MusicLibrary.Track track) {
@@ -603,6 +646,7 @@ final class LyricsScreen {
             return;
         PlayerUi ui = palette;
         LocalLyrics value = document;
+        prepareReading(value);
         boolean present = value != null && !value.lines.isEmpty();
         active = -1;
         activeWord = null;
@@ -716,6 +760,7 @@ final class LyricsScreen {
     private void styleLine(TextView row, LocalLyrics.Line line, int index, PlayerUi ui, boolean embedded, boolean live) {
         boolean highlight = live && index == active;
         LyricsFollow.text(row, line, highlight ? activeWord : null, ui.accent);
+        LyricReading.append(row,line.text,readings.get(line.text));
         row.setTextSize(LyricTuning.size(activity, embedded ? ui.textSp(highlight ? 22 : 17) : highlight ? 25 : 20));
         row.setTextColor(highlight ? (line.words.isEmpty() ? ui.accent : ui.ink) : ui.copy);
         row.setTypeface(highlight ? ACTIVE_LINE_FONT : Typeface.DEFAULT);

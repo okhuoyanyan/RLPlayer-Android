@@ -287,6 +287,11 @@ public final class MusicLibrary {
         return queryTracks("FROM tracks t WHERE " + AVAILABLE + " ORDER BY t.title COLLATE NOCASE,t.id");
     }
 
+    List<Track> findVersions(String title) {
+        return queryTracks("FROM tracks t WHERE " + AVAILABLE + " AND instr(lower(t.title), lower(?))>0"
+                + " ORDER BY t.title COLLATE NOCASE,t.id LIMIT 100", title);
+    }
+
     boolean largeCatalog() {
         try(Cursor cursor=store.getReadableDatabase().rawQuery("SELECT 1 FROM source_tracks LIMIT 1 OFFSET 500",null)){
             return cursor.moveToFirst();

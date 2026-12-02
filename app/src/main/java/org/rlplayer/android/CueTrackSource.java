@@ -134,7 +134,7 @@ public final class CueTrackSource {
         }
     }
 
-    private static native float[] sparseFlacWaveform(int fd, long first75, long end75, int expectedRate, int columns)
+    static native float[] sparseFlacWaveform(int fd, long first75, long end75, int expectedRate, int columns)
             throws IOException;
 
     static { System.loadLibrary("rlplayer_dsp"); }

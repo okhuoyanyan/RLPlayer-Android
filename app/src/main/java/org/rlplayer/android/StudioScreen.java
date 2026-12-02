@@ -579,6 +579,7 @@ final class StudioScreen {
 
     private void advanced(StudioBank c, MusicLibrary.Track track, int input) {
         PlayerSheet sheet = new PlayerSheet(activity, UiStrings.t("高级音频设置"));
+        sheet.option("波形选段循环","对当前歌曲选段，切换 A–D 组时保留",false,()->LoopEditor.show(activity));
         int stages = c.effects.optInt("twoStage");
         sheet.option(UiStrings.t("两段升频"),
                 stages == 0           ? UiStrings.t("自动 · 遵循滤波预设")

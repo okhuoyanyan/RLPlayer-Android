@@ -54,6 +54,7 @@ public final class MainActivity extends Activity {
     private final ExecutorService images = Executors.newFixedThreadPool(2);
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final ExecutorService analysis = Executors.newSingleThreadExecutor();
+    ExecutorService analysisWorker() { return analysis; }
     private record WaveformKey(Uri uri, long start75, long end75) {}
     private final LruCache<WaveformKey, float[]> waveforms = new LruCache<>(18);
     private final java.util.Set<WaveformKey> pendingWaveforms = new java.util.HashSet<>();
@@ -122,6 +123,12 @@ public final class MainActivity extends Activity {
     private boolean wide, light, bound, seeking, detailReturnsToNow, visible;
     private MusicLibrary.Track pcmStudioSource;
     private int eqImportSlot;
+    private String feedbackPreview;
+    void saveFeedback(String text) {
+        feedbackPreview=text;
+        startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/zip").putExtra(Intent.EXTRA_TITLE,"RLPlayer.zip"),LocalFeedback.SAVE);
+    }
     int eqImportSlot() { return eqImportSlot; }
     private Uri awaitingStudioFile;
     private boolean awaitingStudioDsd;
@@ -214,6 +221,7 @@ public final class MainActivity extends Activity {
             backScreen = state.getInt("back", LISTEN);
             nowBackScreen = state.getInt("now_back", backScreen);
             nowLyrics = screen == NOW && state.getBoolean("now_lyrics");
+            feedbackPreview=state.getString("feedback");
             eqImportSlot = state.getInt("eq_import_slot", bank);
             if (screen == DETAIL) screen = LIBRARY;
         }
@@ -255,6 +263,7 @@ public final class MainActivity extends Activity {
         state.putInt("back", backScreen);
         state.putInt("now_back", nowBackScreen);
         state.putBoolean("now_lyrics", nowLyrics);
+        state.putString("feedback", feedbackPreview);
         state.putInt("eq_import_slot", eqImportSlot);
         state.putBoolean("reopen_settings", reopenSettingsAfterLanguage);
     }
@@ -978,6 +987,7 @@ public final class MainActivity extends Activity {
                 new NowAction("lyrics", UiStrings.t(showingNowLyrics() ? "收起歌词" : "歌词"), () -> {
                     if (showingNowLyrics()) closeNowLyrics(); else showLyrics(current());
                 }),
+                new NowAction("repeat", "选段", () -> LoopEditor.show(this)),
                 new NowAction("chain", UiStrings.t("信号链"), this::signalChain),
                 new NowAction("cast", UiStrings.t("投放"), this::cast));
     }
@@ -1165,6 +1175,7 @@ public final class MainActivity extends Activity {
             sheet.option(UiStrings.t("曲间衔接"), "", false, this::queueTransitions);
             sheet.option(UiStrings.t("管理本机音乐库"), UiStrings.t("目录与音乐文件"), false, libraryScreen::manage);
         }
+        sheet.option("诊断与反馈","只包含版本和播放规格 · 自行保存或分享",false,()->LocalFeedback.show(this));
         sheet.option(UiStrings.t("显示语言"), UiStrings.languageName(this), false, this::interfaceLanguage);
         sheet.option(UiStrings.t("主题"), light ? UiStrings.t("浅色") : UiStrings.t("深色"), false, this::themeSettings);
         sheet.present();
@@ -1414,6 +1425,17 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int code, Intent data) {
         super.onActivityResult(request, code, data);
+        if (request==LocalFeedback.SAVE) {
+            String preview=feedbackPreview;
+            feedbackPreview=null;
+            if(code==RESULT_OK && data!=null && data.getData()!=null && preview!=null)worker.execute(()->{
+                try {
+                    LocalFeedback.zip(getContentResolver().openOutputStream(data.getData(),"wt"),preview);
+                    main.post(()->toast("已保存诊断包"));
+                } catch(Exception failed){main.post(()->toast("无法保存，请检查目标位置的写入权限"));}
+            });
+            return;
+        }
         if (request == CAST_SCREEN) {
             castReturned = castFocus != null;
             if (castReturned) main.post(this::restoreCastFocus);
@@ -1782,6 +1804,7 @@ public final class MainActivity extends Activity {
             service.playQueueItem(position, settings.preset, settings.multiplier, settings.playbackEffects());
     }
 
+    void lyricReading(MusicLibrary.Track track) { lyrics.reading(track); }
     void adjustLyrics(MusicLibrary.Track track) { lyrics.adjust(track); }
 
     void playStudio() {

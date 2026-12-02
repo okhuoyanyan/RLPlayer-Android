@@ -92,5 +92,6 @@ final class NativeDsp {
             java.util.function.LongConsumer beforeWrite, long sourceFirst, long sourceEnd, String sdmExecution,
             boolean streamingDsd, double[] tuning, int irFd)
             throws IOException;
+    static native String analyzeFiles(int[] fds) throws IOException;
     static native String inspectHeadphoneIr(int fd) throws IOException;
 }

@@ -43,9 +43,18 @@ final class PlaybackWaveform extends View {
     }
 
     static float[] extract(MusicLibrary.Track track, Context context, LocalAudio local, File cache) throws Exception {
+        return extract(track,context,local,cache,132);
+    }
+
+    static float[] extract(MusicLibrary.Track track, Context context, LocalAudio local, File cache, int columns) throws Exception {
         String type = track.mimeType.toLowerCase(java.util.Locale.ROOT);
         boolean flac = type.contains("flac") || track.uri.toString().toLowerCase(java.util.Locale.ROOT).endsWith(".flac");
-        if (flac && track.isCueTrack()) return CueTrackSource.waveform(context, track, 132);
+        if (flac && track.isCueTrack()) return CueTrackSource.waveform(context, track, columns);
+        if (flac && !NetworkMusicSource.owns(context,track.uri)) {
+            try (ParcelFileDescriptor fd = context.getContentResolver().openFileDescriptor(track.uri, "r")) {
+                if (fd != null) return CueTrackSource.sparseFlacWaveform(fd.getFd(), 0, -1, track.sampleRate, columns);
+            } catch (IOException unsupported) { /* Bounded fallback for an unseekable provider. */ }
+        }
         File staged = null, decoded = null;
         try {
             Uri uri = track.uri;
@@ -59,7 +68,7 @@ final class PlaybackWaveform extends View {
             ParcelFileDescriptor fd = context.getContentResolver().openFileDescriptor(uri, "r");
             if (fd == null) return new float[0];
             try (ParcelFileDescriptor.AutoCloseInputStream stream = new ParcelFileDescriptor.AutoCloseInputStream(fd)) {
-                return fromWav(stream.getChannel(), track);
+                return fromWav(stream.getChannel(), track, columns);
             }
         } finally {
             if (staged != null) staged.delete();
@@ -67,7 +76,7 @@ final class PlaybackWaveform extends View {
         }
     }
 
-    private static float[] fromWav(FileChannel channel, MusicLibrary.Track track) throws IOException {
+    private static float[] fromWav(FileChannel channel, MusicLibrary.Track track, int columns) throws IOException {
         ByteBuffer header = ByteBuffer.allocate(40).order(ByteOrder.LITTLE_ENDIAN);
         if (!at(channel, header, 0, 12) || header.getInt() != 0x46464952) return new float[0];
         long total = Integer.toUnsignedLong(header.getInt()) + 8;
@@ -96,7 +105,7 @@ final class PlaybackWaveform extends View {
         long last = track.cueEnd75 >= 0 ? CueTimeline.frame(track.cueEnd75, rate) : totalFrames;
         if (first >= last || last > totalFrames) return new float[0];
         long count = last - first;
-        int n = (int) Math.min(132, count);
+        int n = (int) Math.min(columns, count);
         float[] peaks = new float[n]; float max = 0;
         ByteBuffer block = ByteBuffer.allocate(200 * stride).order(ByteOrder.LITTLE_ENDIAN);
         for (int i=0; i<n; i++) {

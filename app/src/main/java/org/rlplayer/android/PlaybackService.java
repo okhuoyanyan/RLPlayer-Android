@@ -384,6 +384,46 @@ public final class PlaybackService extends Service {
     private String eqPreviewTrack;
     private int index = -1, repeat, activeRate, previousDeviceId = -1;
     private long ticket, duration, stagedPosition;
+
+    record Region(String track, long start, long end) {}
+    private Region region;
+    private boolean checkingRegion;
+    private long lastLoopSeek;
+    Region region() { return region; }
+
+    boolean loop(String track, long start, long end) {
+        if (current()==null || !current().id.equals(track) || start < 0 || end > duration
+                || end < start || end-start < 500) return false;
+        region=new Region(track,start,end);
+        clearAlbumSuccessor();
+        clearAdaptiveBoundary();
+        lastLoopSeek=SystemClock.elapsedRealtime();
+        seekTo(start);
+        scheduleLoop();
+        return true;
+    }
+
+    void clearLoop() {
+        region=null;
+        refreshAlbumSuccessor();
+        publish();
+    }
+
+    private void scheduleLoop() {
+        if (destroyed || region==null || !playing || checkingRegion) return;
+        checkingRegion=true;
+        long delay=Math.max(15,Math.min(150,region.end()-position()));
+        main.postDelayed(() -> {
+            checkingRegion=false;
+            if (destroyed || !playing || region==null || current()==null || !region.track().equals(current().id)) return;
+            long now=SystemClock.elapsedRealtime();
+            if (position()>=region.end() && now-lastLoopSeek>=250) {
+                lastLoopSeek=now;
+                seekTo(region.start());
+            }
+            scheduleLoop();
+        },delay);
+    }
     private AdaptiveBoundary adaptiveBoundary;
     private MusicLibrary.Track adaptiveTarget;
     private Future<?> edgeJob;
@@ -1201,7 +1241,7 @@ public final class PlaybackService extends Service {
     }
 
     private void updateCueEntry() {
-        if (cueTimeline == null || pcm == null || !ready) return;
+        if (cueTimeline == null || pcm == null || !ready || region!=null) return;
         int target = cueTimeline.entryAt(pcm.monitorFrame());
         if (target <= index || target >= queue.size()) return;
         handoffRevision++;
@@ -1240,6 +1280,7 @@ public final class PlaybackService extends Service {
     private void begin(int selected, boolean autoPlay, long initialPosition, int recoveryRoute, int previousRate, int recoveryRate,
                        AdaptiveBoundary incoming) {
         if (destroyed || usbVolumeBusy || selected < 0 || selected >= queue.size()) return;
+        if (region!=null && !region.track().equals(queue.get(selected).id)) region=null;
         if (beforeEqPreview != null && !queue.get(selected).id.equals(eqPreviewTrack)) discardEqPreview();
         FloatDecodePolicy.Route nextRoute = FloatDecodePolicy.Route.UNKNOWN;
         if (!diagnosticQueue && !usbExclusiveRequested() && FloatDecodePolicy.supports(queue.get(selected)))
@@ -1824,6 +1865,7 @@ public final class PlaybackService extends Service {
     }
 
     private MusicLibrary.Track eligibleAlbumSuccessor() {
+        if (region!=null) return null;
         MusicLibrary.Track current = current();
         if (system == null || !ready || current == null || index + 1 >= queue.size() || index < 0) return null;
         MusicLibrary.Track next = queue.get(index + 1);
@@ -2114,6 +2156,7 @@ public final class PlaybackService extends Service {
         handoffRevision++;
         updateCueEntry();
         long chosen = Math.max(0, duration > 0 ? Math.min(duration, position) : position);
+        if (region!=null) chosen=Math.max(region.start(),Math.min(region.end()-1,chosen));
         if (cueTimeline != null && stream != null) {
             long frame = cueTimeline.frameForPosition(index, chosen);
             if (frame < stream.startFrame() || (stream.streamingDsd ? stream.alreadyReclaimed(frame)
@@ -2207,6 +2250,10 @@ public final class PlaybackService extends Service {
     }
 
     private void complete() {
+        if (region!=null && current()!=null && region.track().equals(current().id) && region.start()<duration) {
+            begin(index,playing || wantPlayback,region.start());
+            return;
+        }
         rememberCompletedOutput();
         if (stream != null && (stream.streamingDsd || diagnosticUsbPayload || diagnosticCaptureCompletion)) lastStreamFacts = state().processingFacts;
         discardEqPreview();
@@ -2604,6 +2651,8 @@ public final class PlaybackService extends Service {
     }
 
     private void publish() {
+        if (region!=null && (current()==null || !region.track().equals(current().id))) region=null;
+        scheduleLoop();
         updatePlaybackWakeLock();
         if (destroyed) return;
         refreshAdaptiveBoundary();

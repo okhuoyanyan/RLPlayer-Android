@@ -13,8 +13,8 @@ android {
         applicationId 'org.rlplayer.android'
         minSdk 26
         targetSdk 35
-        versionCode 54
-        versionName '0.7.3-dev'
+        versionCode 55
+        versionName '0.7.4-dev'
         manifestPlaceholders = [playerLabel: 'RLPlayer']
         testInstrumentationRunner 'org.rlplayer.android.DeviceChecks'
 
@@ -28,6 +28,8 @@ android {
             if (sandbox) manifestPlaceholders = [playerLabel: 'RLPlayer QA']
         }
     }
+
+    packaging.resources.merges += ['META-INF/CONTRIBUTORS.md', 'META-INF/LICENSE.md', 'META-INF/NOTICE.md']
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -47,6 +49,7 @@ android {
 
 dependencies {
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    implementation 'com.atilika.kuromoji:kuromoji-ipadic:0.9.0'
     implementation 'com.hierynomus:smbj:0.14.0'
 }
 

@@ -4,6 +4,7 @@
 #include "android_adreno_fir.h"
 #include "dsd_cic.h"
 #include "engine/pipeline.h"
+#include "analysis_input.h"
 #include "vendor/rlplayer-3.6.12/dsp/oversample_peak.h"
 
 #include <algorithm>
@@ -953,6 +954,14 @@ std::string render_result(const WavFormat& wav, uint32_t rate, uint64_t frames,
 }
 
 } // namespace
+
+AnalysisInput analysis_wav(int fd) {
+    const auto w = inspect_wav(fd, file_info(fd).size);
+    return {w.rate, w.channels, w.bits, w.frames, w.floating,
+        [fd, w, bytes = std::vector<uint8_t>{}](size_t pos, size_t n, rta::audio::AudioBuffer& out) mutable {
+            read_pcm(fd, w, pos, n, bytes, out);
+        }};
+}
 
 std::string inspect_headphone_ir(int fd) {
     const auto ir = read_ir(fd);

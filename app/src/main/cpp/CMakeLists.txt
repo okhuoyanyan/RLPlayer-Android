@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.22)
 project(rlplayer_dsp LANGUAGES CXX)
 
 if(ANDROID)
-    add_library(rlplayer_dsp SHARED wav_render.cpp jni_bridge.cpp flac_decode.cpp cue_waveform.cpp mp3_float_decode.cpp android_adreno_fir.cpp usb_exclusive.cpp)
+    add_library(rlplayer_dsp SHARED wav_render.cpp analysis_bridge.cpp jni_bridge.cpp flac_decode.cpp cue_waveform.cpp mp3_float_decode.cpp android_adreno_fir.cpp usb_exclusive.cpp)
     target_link_libraries(rlplayer_dsp PRIVATE ${CMAKE_DL_LIBS})
     target_link_options(rlplayer_dsp PRIVATE
         "-Wl,-z,max-page-size=16384"

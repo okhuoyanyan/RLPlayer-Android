@@ -108,6 +108,18 @@ public final class DeviceChecks extends Instrumentation {
                 outcome.putString("stream","\n"+TuningChecks.run(getTargetContext())+"\n");
                 finish(Activity.RESULT_OK,outcome);return;
             }
+            if (arguments != null && arguments.containsKey("analysis")) {
+                outcome.putString("stream","\n"+AnalysisChecks.run(getTargetContext())+"\n");
+                finish(Activity.RESULT_OK,outcome);return;
+            }
+            if (arguments != null && arguments.containsKey("loop")) {
+                outcome.putString("stream","\n"+LoopChecks.run(this)+"\n");
+                finish(Activity.RESULT_OK,outcome);return;
+            }
+            if (arguments != null && arguments.containsKey("reading")) {
+                outcome.putString("stream","\n"+ReadingChecks.run(this)+"\n");
+                finish(Activity.RESULT_OK,outcome);return;
+            }
             if (arguments != null && arguments.containsKey("personalize")) {
                 outcome.putString("stream","\n"+PersonalizationChecks.run(this,arguments.getString("personalize"))+"\n");
                 finish(Activity.RESULT_OK,outcome);return;
