@@ -15,6 +15,9 @@ final class PrivateLookup {
             .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
             .callTimeout(50, TimeUnit.SECONDS).readTimeout(45,TimeUnit.SECONDS).build();
     static JSONObject json(String url,String authorization,JSONObject data)throws Exception{
+        return json(CLIENT,url,authorization,data);
+    }
+    static JSONObject json(OkHttpClient client,String url,String authorization,JSONObject data)throws Exception{
         Request.Builder b=new Request.Builder().url(url).header("User-Agent","RLPlayer-Android/"+BuildConfig.VERSION_NAME)
                 .header("Accept","application/json");
         if(!authorization.isEmpty())b.header("Authorization",authorization);
@@ -22,7 +25,7 @@ final class PrivateLookup {
         var request=b.build();
         if(!request.url().isHttps())throw new IOException("资料查询只支持 HTTPS");
         if(Thread.currentThread().isInterrupted())throw new InterruptedException();
-        try(var response=CLIENT.newCall(request).execute()){
+        try(var response=client.newCall(request).execute()){
             if(!response.isSuccessful()||response.body()==null)throw new IOException("服务返回 HTTP "+response.code());
             var in=response.body().byteStream();
             var out=new ByteArrayOutputStream();

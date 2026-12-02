@@ -257,6 +257,15 @@ public:
         if (finished_) throw std::runtime_error("USB PCM 已排空");
         if (size == 0) return;
         if (size % input_bytes_) throw std::runtime_error("USB PCM 数据未对齐");
+        if(dop_){
+            size_t width=input_bytes_/2;
+            if(size%(input_bytes_*2))throw std::invalid_argument("DoP 帧必须成对");
+            for(size_t i=0;i<size;i+=width){
+                int marker=(i/input_bytes_)%2?0xfa:0x05;
+                if(bytes[i+width-1]!=marker||(width==4&&bytes[i]!=0))
+                    throw std::invalid_argument("DoP 标记错误，已停止输出");
+            }
+        }
         if (first_write_from_alt_us_.load(std::memory_order_relaxed) < 0) {
             first_write_input_frames_.store(size / input_bytes_, std::memory_order_relaxed);
             stamp_from_alt(first_write_from_alt_us_);
@@ -287,6 +296,14 @@ public:
         if (submitted_.load() && !feedback_packets_.load())
             throw std::runtime_error("USB DAC 未返回有效异步反馈");
         finished_ = true;
+    }
+
+    void enable_dop(){
+        if(streaming_||endpoint_.rawDsd||endpoint_.channels!=2||
+           (endpoint_.bits!=24&&endpoint_.bits!=32)||
+           !(rate_==176400||rate_==192000||rate_==352800||rate_==384000||rate_==705600||rate_==768000))
+            throw std::invalid_argument("DoP 载波规格不符");
+        dop_=true;
     }
 
     void enable_payload_audit() {
@@ -955,6 +972,12 @@ private:
                     std::memcpy(urb.data.data() + bytes, pending_.data() + pending_offset_ + consumed, audio);
                     if (audio < packet) std::memset(urb.data.data() + bytes + audio,
                         endpoint_.rawDsd ? 0x69 : 0, packet - audio);
+                    // All submitted DoP batches end on 0xfa. Continue with idle
+                    // DSD and alternating markers in the short final USB packet.
+                    if(dop_)for(size_t p=0;p<packet-audio;p+=endpoint_.subslot){
+                        auto end=urb.data.data()+bytes+audio+p+endpoint_.subslot;
+                        end[-3]=end[-2]=0x69;end[-1]=(p/frame_bytes_)%2?0xfa:0x05;
+                    }
                 }
                 min_frames = std::min(min_frames, static_cast<int>(frames));
                 max_frames = std::max(max_frames, static_cast<int>(frames));
@@ -1080,6 +1103,7 @@ private:
     std::atomic<int> first_out_enomem_us_{-1}, first_out_enomem_active_packets_{0},
         first_out_enomem_requested_packets_{0}, first_feed_drain_us_{-1}, first_feed_drain_max_gap_us_{0};
     std::atomic<uint64_t> first_out_enomem_media_completed_{0}, first_feed_drain_media_completed_{0};
+    bool dop_=false;
     std::atomic<bool> payload_audit_{false};
     std::atomic<bool> sparse_audit_{false};
     mutable std::mutex payload_mutex_;
@@ -1134,6 +1158,9 @@ extern "C" JNIEXPORT void JNICALL JNI_USB(finish)(JNIEnv* env, jclass, jlong han
     try { transport(handle).finish(); } catch (const std::exception& error) { java_error(env, error); }
 }
 
+extern "C" JNIEXPORT void JNICALL JNI_USB(enableDop)(JNIEnv* env,jclass,jlong handle){
+    try{transport(handle).enable_dop();}catch(const std::exception& e){java_error(env,e);}
+}
 extern "C" JNIEXPORT void JNICALL JNI_USB(enablePayloadAudit)(JNIEnv* env, jclass, jlong handle) {
     try { transport(handle).enable_payload_audit(); } catch (const std::exception& error) { java_error(env, error); }
 }

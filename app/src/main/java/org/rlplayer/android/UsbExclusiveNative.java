@@ -8,6 +8,7 @@ final class UsbExclusiveNative {
     static native long open(int fd, int[] descriptor, int rate) throws IOException;
     static native void write(long handle, byte[] bytes, int offset, int length) throws IOException;
     static native void finish(long handle) throws IOException;
+    static native void enableDop(long handle) throws IOException;
     static native void enablePayloadAudit(long handle) throws IOException;
     static native void enableSparsePayloadAudit(long handle, int leftHz, int rightHz) throws IOException;
     static native void prepareProcessedDsdPreroll(long handle, int milliseconds) throws IOException;

@@ -190,7 +190,7 @@ final class PcmTrackOutput implements AutoCloseable {
     boolean fadeOutWritten() { return fadeOutWritten; }
     String usbRoute() {
         if (usb == null || usbRate == 0 || (nativeDsdSourceRate() > 0 && usbDsdRate == 0)) return "";
-        return usb.label() + (usbDsdRate == 0 ? "" : " · 原生 DSD");
+        return usb.label() + (usbDsdRate == 0 ? "" : usb.dop?" · DoP":" · 原生 DSD");
     }
     boolean rawDsdOutput() { return nativeDsdSource != null || growing != null && growing.rawDsdWire; }
 
@@ -405,6 +405,7 @@ final class PcmTrackOutput implements AutoCloseable {
         final int rawRate = raw != null ? raw.dsdRate : growing.rawDsdWire ? growing.engineRate : 0;
         // Read enough real PCM for the first queue before enabling the output
         // alternate. Only the verified 019b session uses this longer write.
+        byte[] dopPacket=usb.dop&&rawRate>0?new byte[2*data.length]:null;
         boolean possibleTopRatePcm = rawRate == 0 && wave.channels == 2 && wave.bits == 32
                 && UsbExclusive.possibleZiSanHighRatePcm(usb.device, wave.rate);
         boolean possibleProcessedDsd = processedDsdStartup && raw == null && rawRate > 0
@@ -524,7 +525,10 @@ final class PcmTrackOutput implements AutoCloseable {
                             if (raw.read(data, 0, bytes) != bytes) throw new IOException(UiStrings.t("DSF 音频提前结束"));
                         }
                         if (!sameUsbRun(revision)) break;
-                        if (widenedUsbPcm) {
+                        if(dopPacket!=null){
+                            int length=DopWire.pack(input,bytes,dopPacket,session.bits);
+                            session.write(dopPacket,0,length);
+                        }else if (widenedUsbPcm) {
                             expandPcm16To32(input, bytes, expanded);
                             session.write(expanded, 0, bytes * 2);
                         } else {
@@ -581,6 +585,7 @@ final class PcmTrackOutput implements AutoCloseable {
                 progress[0] = report.optLong("submittedFrames");
                 progress[1] = report.optLong("completedFrames");
             }
+            if(usb.dop&&usbDsdRate!=0){progress[0]/=2;progress[1]/=2;}
             long sent = Math.max(0, progress[0]);
             long completed = Math.min(sent, Math.max(0, progress[1]));
             writtenFrames = Math.max(writtenFrames, sentBefore + sent);

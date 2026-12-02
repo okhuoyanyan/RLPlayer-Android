@@ -61,6 +61,10 @@ final class TagOrganizer {
             if(!(result.get(name) instanceof String val) || (!fields.getString(name).isEmpty()&&val.trim().isEmpty()))
                 throw new IOException("整理结果缺少原有字段");
         }
+        // Small models sometimes leave duplicated horizontal spaces unchanged.
+        // Normalize proposal fields only; the original is retained for preview and undo.
+        for(String key:new String[]{"title","artist","album","albumArtist"})
+            result.put(key,result.getString(key).replaceAll(" {2,}"," "));
         return validate(new Tags(result.getString("title"),result.getString("artist"),result.getString("album"),result.getString("albumArtist")));
     }
 

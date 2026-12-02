@@ -152,6 +152,18 @@ public final class DeviceChecks extends Instrumentation {
                 outcome.putString("stream","\n"+CaptureChecks.run(this)+"\n");
                 finish(Activity.RESULT_OK,outcome);return;
             }
+            if (arguments != null && arguments.containsKey("updater")) {
+                outcome.putString("stream","\n"+UpdateChecks.run(getTargetContext())+"\n");
+                finish(Activity.RESULT_OK,outcome);return;
+            }
+            if (arguments != null && arguments.containsKey("wire")) {
+                outcome.putString("stream","\n"+DacWireChecks.run(getTargetContext(),arguments.getString("wire"))+"\n");
+                finish(Activity.RESULT_OK,outcome);return;
+            }
+            if (arguments != null && arguments.containsKey("model")) {
+                outcome.putString("stream","\n"+LocalModelChecks.run(getTargetContext(),arguments.getString("model"))+"\n");
+                finish(Activity.RESULT_OK,outcome);return;
+            }
             if (arguments != null && arguments.containsKey("personalize")) {
                 outcome.putString("stream","\n"+PersonalizationChecks.run(this,arguments.getString("personalize"))+"\n");
                 finish(Activity.RESULT_OK,outcome);return;

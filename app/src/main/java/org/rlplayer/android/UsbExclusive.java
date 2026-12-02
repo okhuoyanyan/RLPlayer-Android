@@ -71,6 +71,10 @@ public final class UsbExclusive {
             this.knownZiSanFirmware = knownZiSanFirmware;
         }
 
+        int[] endpointDescription(boolean zisan){
+            return alternate.values(zisan);
+        }
+
         boolean blockedPcm() {
             return ZiSanPcmPolicy.blocksNativePcm(knownZiSanFirmware, rate, alternate.rawDsd, alternate.alternative);
         }
@@ -274,7 +278,7 @@ public final class UsbExclusive {
                     continue;
                 }
                 try {
-                    long handle = UsbExclusiveNative.open(connection.getFileDescriptor(), choice.alternate.values(ziSanV19b), rate);
+                    long handle = UsbExclusiveNative.open(connection.getFileDescriptor(), choice.endpointDescription(ziSanV19b), rate);
                     return new Session(handle, choice, ziSanV19b);
                 } catch (IOException error) {
                     failure = error;
@@ -311,6 +315,10 @@ public final class UsbExclusive {
             if (handle != 0) UsbExclusiveNative.finish(handle);
         }
 
+        synchronized void enableDop() throws IOException {
+            if(handle==0)throw new IOException("USB 会话已关闭");
+            UsbExclusiveNative.enableDop(handle);
+        }
         synchronized void enablePayloadAudit() throws IOException {
             if (handle == 0) throw new IOException(UiStrings.t("USB DAC 会话已关闭"));
             UsbExclusiveNative.enablePayloadAudit(handle);

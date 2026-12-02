@@ -11,11 +11,16 @@ import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
 
 final class UsbPlaybackTarget {
+    final boolean dop;
     final UsbManager manager;
     final UsbDevice device;
     static final ReentrantLock LANE = new ReentrantLock(true);
 
     UsbPlaybackTarget(UsbManager manager, UsbDevice device) {
+        this(manager,device,false);
+    }
+    UsbPlaybackTarget(UsbManager manager,UsbDevice device,boolean dop) {
+        this.dop=dop;
         this.manager = manager;
         this.device = device;
     }
@@ -100,12 +105,24 @@ final class UsbPlaybackTarget {
     }
 
     boolean supportsNativeDsd() {
-        return UsbExclusive.nativeDsdFeedback(device) != 0;
+        return dop?DopWire.known(device):UsbExclusive.nativeDsdFeedback(device) != 0;
     }
 
+    boolean dsdRate(int hz){
+        return dop?DopWire.known(device)&&DopWire.rate(hz):UsbExclusive.nativeDsdRateSupported(device,hz);
+    }
     UsbExclusive.Session openNativeDsd(int rate) throws IOException {
         requirePermission();
-        return UsbExclusive.openNativeDsd(manager, device, rate);
+        if(!dop)return UsbExclusive.openNativeDsd(manager, device, rate);
+        if(!dsdRate(rate))throw new IOException("DoP 设备或位率不受支持");
+        for(var f:UsbExclusive.formats(manager,device)){
+            if(f.clockVerified&&f.channels==2&&f.rate==rate/16&&(f.bits==24||f.bits==32)){
+                var session=UsbExclusive.open(manager,device,f.rate,2,f.bits);
+                try{session.enableDop();return session;}
+                catch(IOException wrong){session.close();throw wrong;}
+            }
+        }
+        throw new IOException("缺少经确认的 DoP 载波档，已停止输出");
     }
 
     void requirePermission() throws IOException {

@@ -200,6 +200,17 @@ final class DeviceScreen {
                     if (!nativePlaying) {
                         sheet.option(UiStrings.t("独占音量设置"), volumeDescription(service), false, () -> gainMenu(dev));
                     }
+                    boolean knownDop=DopWire.known(dev);
+                    sheet.option("DoP 封装输出",knownDop?"仅对本次 USB 独占连接生效":"未确认此型号支持，禁止发送",service.dopRequested(),()->{
+                        if(service.dopRequested()){service.setDop(false);return;}
+                        if(!knownDop){host.toast("仅支持标识匹配的 RME ADI-2 DAC 系列");return;}
+                        host.dialog().setTitle("确认 DAC 已支持 DoP")
+                                .setMessage("请先断开功放或调低 DAC 实体音量。手机不能调节 DSD 音量。仅在 DAC 屏幕显示 DSD 后恢复音量。")
+                                .setNegativeButton("取消",null).setPositiveButton("启用本次连接",(v,i)->{
+                                    if(!dev.equals(service.usbExclusiveDevice()))return;
+                                    try{service.setDop(true);}catch(Exception e){host.toast("设备已变化，不能启用");}
+                                }).show();
+                    });
                     if (service.usbNativeDsdAvailable()) {
                         sheet.option(UiStrings.t("原生 DSD"),
                                 service.usbNativeDsdRequested() ? UiStrings.t("已开启 · 使用 DAC 实体旋钮")

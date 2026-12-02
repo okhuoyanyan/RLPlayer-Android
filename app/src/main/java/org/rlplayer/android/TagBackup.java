@@ -71,7 +71,7 @@ final class TagBackup {
         if(interruptAfter!=0&&!c.getPackageName().endsWith(".qa"))throw new IOException();
         for(File prior:records(c)){
             var r=journal(prior);
-            if(r.getString("id").equals(e.id)&&!Set.of("applied","restored").contains(r.getString("state")))
+            if(r.getString("id").equals(e.id)&&!Arrays.asList("applied","restored").contains(r.getString("state")))
                 throw new IOException("请先恢复上一次中断的写入");
         }
         JSONArray before=fields(e.before),after=fields(TagOrganizer.validate(e.after));
@@ -152,7 +152,7 @@ final class TagBackup {
             String actual=copy(fd,null,0);
             if(!old.equals(actual)){
                 if(!target.equals(actual)){
-                    if(!Set.of("writing","restoring").contains(r.getString("state"))||!candidate.exists()||!target.equals(hash(candidate)))
+                    if(!Arrays.asList("writing","restoring").contains(r.getString("state"))||!candidate.exists()||!target.equals(hash(candidate)))
                         throw new IOException("原件已变化，请导出备份");
                     checkPartial(fd,backup,candidate);
                 }else if(!candidate.exists()){
@@ -168,7 +168,7 @@ final class TagBackup {
         }
     }
     static synchronized void discard(File dir)throws Exception{
-        if(!Set.of("restored","applied").contains(journal(dir).getString("state")))throw new IOException("请先恢复中断的写入");
+        if(!Arrays.asList("restored","applied").contains(journal(dir).getString("state")))throw new IOException("请先恢复中断的写入");
         Files.deleteIfExists(new File(dir,"original").toPath());
         Files.deleteIfExists(new File(dir,"candidate").toPath());
         new AtomicFile(new File(dir,"undo.json")).delete();

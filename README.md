@@ -6,6 +6,10 @@
 
 本地播放、CUE 分轨、同步歌词、PCM 和 DSD 升频、耳机均衡、USB 独占输出，以及 SMB、WebDAV 和 UPnP。USB 和 GPU 功能取决于设备。
 
+USB 独占可试用 DoP，即通过 PCM 格式的帧传输原始 DSD 数据。仅当连接的设备标识匹配 RME ADI-2 DAC 系列，且用户为本次连接临时启用时才开放。该功能尚未在 RME 真机上验证。[RME ADI-2 DAC 官方手册](https://rme-audio.de/downloads/adi2dac_e.pdf#page=32)
+
+“设置 → 检查更新”可手动填入发布者提供的 HTTPS 清单地址。应用下载后核对包名、版本、文件摘要和签名，再交由 Android 系统安装器确认。
+
 手机可通过 RLNet 浏览已配对的 Windows 曲库，控制电脑播放或把歌曲送到手机播放。已验收的联调组合是 Android 0.6.5（49）与 Windows 3.6.12。Windows 公开版的协议能力可能不同。
 
 “设置 → 管理本机音乐库 → 添加网络目录”提供百度网盘、Emby 和 Navidrome / Subsonic 直连。百度使用 [OpenList 在线授权](https://doc.oplist.org/guide/drivers/baidu)，凭据由 Android Keystore 加密，文件从百度取得。音乐服务器需允许原始文件下载和分段读取。曲目菜单可选择离线缓存。移除目录会移除该目录的缓存和登录信息。
@@ -54,10 +58,33 @@ Go 编译产物和依赖许可保存在项目的 .tools 目录。修改 cloudcor
 - [GPL-3.0-or-later 许可正文](LICENSE) 和 [DSP 来源与修改](app/src/main/cpp/vendor/rlplayer-3.4.0/SOURCE-NOTICE.txt)
 - [Monkey’s Audio 13.51 来源和三条款 BSD 许可](app/src/main/assets/licenses/mac/NOTICE.txt)
 - [日语词典及 Kuromoji 声明](app/src/main/assets/licenses/kuromoji/NOTICE.txt)
-- [FFmpeg 音频库构建与重链接](tools/build_audio.py)。安装包附带 LGPL-2.1-or-later 许可，分发时应附上对应 FFmpeg 源码和本项目源码。
+- [FFmpeg 音频库构建配置](tools/build_audio.py)。FFmpeg 以 LGPL-2.1-or-later 静态链接到 `librlplayer_dsp.so`。分发 APK 时随附对应的 FFmpeg 9.0 源码包以及同一版本的项目源码、许可和构建脚本。
 - [dr_libs 声明](app/src/main/cpp/vendor/dr_libs/UPSTREAM.txt)
-- [网络依赖声明](app/src/main/assets/licenses/network/NOTICE.txt)
+- [网络与安装包签名验证依赖声明](app/src/main/assets/licenses/network/NOTICE.txt)
 - [OpenList 组件与安卓修改](cloudcore/NOTICE.txt) 和 [AGPL-3.0 许可](cloudcore/LICENSE)。含该组件的安装包应随附对应源码及许可。
 - [OPRA 数据署名和许可](app/src/main/assets/headphone-opra/NOTICE.txt)。数据单独使用 CC BY-SA 4.0。
 
 本地文件或目录可以导入未加密的 SACD 和 DVD-Audio 镜像。SACD 双声道与多声道分开列出。首次打开时解出所选单曲，最多保留两首缓存，单曲解码上限 2 GiB。DSD 原始信号与 DST 压缩 DFF 均可读取。DVD-A LPCM 解包代码依据 FFmpeg 的 LGPL-2.1-or-later 许可，原始声明保留在 dvd_audio.h。
+
+### FFmpeg 重链接
+
+在干净检出中按 Windows 构建步骤准备工具和 OpenList。使用随 APK 提供的 FFmpeg 9.0 源码重现原构建。若要重链接修改后的 FFmpeg，保留原版配置参数，打包时将源码置于归档中的 `ffmpeg-9.0/` 目录，并将归档的 SHA-256 写入本地 `tools/build_audio.py` 的 `SHA`。在仓库根目录执行下列命令，Gradle 会将新生成的静态库链接进 `librlplayer_dsp.so`，并生成可用自己的密钥签名的 APK。
+
+~~~powershell
+$ffmpegSource = Read-Host "请输入 FFmpeg 源码归档的完整路径"
+python -B tools\build_audio.py "$ffmpegSource"
+if ($LASTEXITCODE -ne 0) { throw "编解码库构建失败" }
+.\gradlew.bat --no-daemon :app:assembleRelease
+~~~
+
+### 生成更新清单
+
+使用已签名的正式 APK，并从已发布的可信安装包或发布记录取得签名证书 SHA-256 指纹。在项目根目录执行以下命令，脚本会在 APK 同目录新建 `android.json`。
+
+~~~powershell
+$releaseApk = Read-Host "请输入已签名正式 APK 的完整路径"
+$releaseCert = Read-Host "请输入已发布签名证书的 SHA-256 指纹"
+python -B tools\update_manifest.py "$releaseApk" --release-cert-sha256 "$releaseCert"
+~~~
+
+把清单与 APK 放在同一个 GitHub Release，向用户提供该标签下的 `android.json` HTTPS 下载地址。内部调试包使用 `--test-package` 单独生成清单，包名必须与已安装的调试版本一致。

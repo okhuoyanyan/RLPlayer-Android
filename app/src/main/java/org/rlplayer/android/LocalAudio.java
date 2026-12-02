@@ -582,7 +582,7 @@ final class LocalAudio {
                 end = timeline.sourceEnd;
             }
             int target = Math.multiplyExact(source.rate, multiple), transport = target / 32;
-            if (usb != null && !UsbExclusive.nativeDsdRateSupported(usb.device, target))
+            if (usb != null && !usb.dsdRate(target))
                 throw new IOException(UiStrings.t("当前 USB DAC 不接受所选的原生 DSD 倍率"));
             long exact = Math.multiplyExact(end - first, multiple);
             long words = exact / 32;
@@ -674,7 +674,7 @@ final class LocalAudio {
             boolean rawWire = nativeDsdUsb != null || networkDsd;
             if (networkDsd && source.channels != 2)
                 throw new IOException(UiStrings.t("RLNet 原生 DSD 需要双声道音源"));
-            if (nativeDsdUsb != null && (source.channels != 2 || !UsbExclusive.nativeDsdRateSupported(nativeDsdUsb.device, target)))
+            if (nativeDsdUsb != null && (source.channels != 2 || !nativeDsdUsb.dsdRate(target)))
                 throw new IOException(UiStrings.t("当前 USB DAC 不接受所选的双声道原生 DSD 倍率。"));
             int[] sink = rawWire ? new int[]{target / 32, 32}
                     : chooseFormat == null ? systemPcm(source.pcmRate, source.channels, 24)

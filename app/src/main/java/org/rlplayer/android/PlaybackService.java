@@ -114,7 +114,7 @@ public final class PlaybackService extends Service {
         public final String streamGpuFallback, streamGpuStage, streamSdmExecution, streamSdmExecutionFallback;
         public final String decodePreference;
         public final String platformPcmEncoding;
-        public final boolean usbNativeDsdRequested, usbNativeDsdActive;
+        public final boolean usbNativeDsdRequested, usbNativeDsdActive, usbDop;
         public final int usbNativeDsdRate;
         public final int sourceRate, sourceBits, sourcePcmRate, targetRate, engineBits, engineValidBits,
                 monitorRate, monitorBits, gpuDispatchBlocks, sdmOrder, audioBufferFrames, audioTrackRate, androidRouteType, sourcePcmBits;
@@ -237,6 +237,7 @@ public final class PlaybackService extends Service {
             usbNativeDsdRequested = service.usbNativeDsdRequested();
             usbNativeDsdRate = service.pcm == null ? 0 : service.pcm.usbDsdRate();
             usbNativeDsdActive = usbNativeDsdRate > 0;
+            usbDop=service.usbDop&&usbNativeDsdActive;
             usbSessionActive = service.pcm != null && service.pcm.usbOpen();
             usbRate = service.pcm == null ? 0 : service.pcm.usbRate();
             usbBits = service.pcm == null ? 0 : service.pcm.usbBits();
@@ -791,7 +792,20 @@ public final class PlaybackService extends Service {
         publish();
     }
 
-    private boolean usbNativeDsd, diagnosticUsbNativeDsd;
+    private boolean usbDop,usbNativeDsd, diagnosticUsbNativeDsd;
+
+    boolean dopRequested(){return usbDop;}
+    void setDop(boolean arm){
+        var device=usbExclusiveDevice();
+        if(arm&&(!DopWire.known(device)||!usbManager.hasPermission(device)||usbVolumeBusy))
+            throw new IllegalStateException("未确认设备支持 DoP");
+        long at=position();
+        clearOutput();abandonFocus();endForeground();
+        stagedPosition=at;restoredPause=current()!=null;
+        usbNativeDsd=false;usbDop=arm;
+        message=arm?"当前 USB 连接已启用 DoP，请在 DAC 上确认 DSD 模式":"已关闭 DoP";
+        publish();
+    }
 
     public boolean usbNativeDsdRequested() { return usbNativeDsd; }
 
@@ -806,6 +820,7 @@ public final class PlaybackService extends Service {
             throw new IllegalStateException(UiStrings.t("请先连接并授权支持原生 DSD 的 USB DAC，等 USB 音量操作结束"));
         if (usbNativeDsd == enabled) return;
         long at = position();
+        usbDop=false;
         usbNativeDsd = enabled;
         if (current() != null && (playing || ready || preparing)) {
             clearOutput();
@@ -862,6 +877,7 @@ public final class PlaybackService extends Service {
         if (device != null && usbSelection != null && device.equals(usbExclusiveDevice())) return;
         if (device == null && usbSelection == null) return;
         usbSelection = device == null ? null : new UsbRoute(device, usbSerial(device));
+        usbDop=false;
         usbNativeDsd = false;
         routeFallbackNotice = "";
         loadUsbProfile(false);
@@ -890,6 +906,7 @@ public final class PlaybackService extends Service {
 
     private void resetUsbSelectionToSystem() {
         usbSelection = null;
+        usbDop=false;
         usbNativeDsd = false;
         loadUsbProfile(false);
         usbGain = Math.min(usbGain, USB_DEFAULT_GAIN);
@@ -1339,7 +1356,7 @@ public final class PlaybackService extends Service {
         } else {
             routeFallbackNotice = "";
         }
-        UsbPlaybackTarget usb = selectedUsb == null ? null : new UsbPlaybackTarget(usbManager, selectedUsb);
+        UsbPlaybackTarget usb = selectedUsb == null ? null : new UsbPlaybackTarget(usbManager, selectedUsb,usbDop);
         prepareForeground();
         if (!foreground) return;
         preparing = true;
@@ -1352,7 +1369,7 @@ public final class PlaybackService extends Service {
         checkpoint(false, stagedPosition);
         publish();
         sourceRenderStartedAt = SystemClock.elapsedRealtime();
-        boolean rawRequested = usbNativeDsd;
+        boolean rawRequested = usbNativeDsd||usbDop;
         boolean useDspHints = !diagnosticDspHintsDisabled;
         boolean preferFloat = usb == null && preferFloat(track, nextRoute);
         boolean rawPcmCue = options.dsd > 0 && rawRequested && usb != null && usb.supportsNativeDsd();
@@ -1402,11 +1419,19 @@ public final class PlaybackService extends Service {
                     android.os.ParcelFileDescriptor fd = getContentResolver().openFileDescriptor(source, "r");
                     if (fd == null) throw new IOException(UiStrings.t("无法打开原生 DSD 音源"));
                     UsbDsfSource dsd = new UsbDsfSource(new android.os.ParcelFileDescriptor.AutoCloseInputStream(fd));
-                    if (!UsbExclusive.nativeDsdRateSupported(usb.device, dsd.dsdRate)) {
+                    if (!usb.dsdRate(dsd.dsdRate)) {
                         dsd.close();
                         throw new IOException(UiStrings.t("当前 DAC 的原生 DSD 档位不支持此位率。请关闭原生模式后用 PCM 监听此音源。"));
                     }
                     if (!main.post(() -> startNativeDsd(currentTicket, dsd, usb))) dsd.close();
+                    return;
+                }
+                if(rawRequested&&usb!=null&&!options.requiresDsp()&&!track.isCueTrack()
+                        && AudioMetadata.dsdName(track.sourceName,track.mimeType)){
+                    var signal=local.sourceDsd(source);
+                    if(signal==null||signal.channels!=2||!usb.dsdRate(signal.dsdRate))throw new IOException("不支持此 DSD 直送档");
+                    local.streamRlNetDsdSource(source,signal,startPosition,
+                            plan->main.post(()->startPcm(currentTicket,plan,"","",usb)));
                     return;
                 }
                 if (options.dsd > 0 && LocalAudio.isDsd64Source(track)
@@ -1572,7 +1597,7 @@ public final class PlaybackService extends Service {
                 main.post(() -> {
                     if (valid(currentTicket)) {
                         sinkEncoding = format;
-                        prepared(length, "双声道 DSF · 原生 USB DSD · DAC 实体音量");
+                        prepared(length,usb.dop?"双声道 DSF · USB DoP · DAC 实体音量":"双声道 DSF · 原生 USB DSD · DAC 实体音量");
                     }
                 });
             }
@@ -2523,6 +2548,7 @@ public final class PlaybackService extends Service {
         usbSelection = null;
         usbDigitalGain = usbGain = USB_DEFAULT_GAIN;
         usbVolumeMode = "digital";
+        usbDop=false;
         usbNativeDsd = false;
     }
 

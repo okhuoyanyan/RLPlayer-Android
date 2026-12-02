@@ -1190,6 +1190,7 @@ public final class MainActivity extends Activity {
             sheet.option("在线资料来源","逐项启停、排序，或仅用本机资料",false,()->new MetadataSources(this).show(this));
             sheet.option(UiStrings.t("管理本机音乐库"), UiStrings.t("目录与音乐文件"), false, libraryScreen::manage);
         }
+        sheet.option("检查更新",BuildConfig.VERSION_NAME+" · 手动检查签名更新",false,()->UpdatePanel.show(this));
         sheet.option("本地标签与备份","批量写回、导出备份与恢复",false,tagFiles::show);
         sheet.option("诊断与反馈","只包含版本和播放规格 · 自行保存或分享",false,()->LocalFeedback.show(this));
         sheet.option(UiStrings.t("显示语言"), UiStrings.languageName(this), false, this::interfaceLanguage);

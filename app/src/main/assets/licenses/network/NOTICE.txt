@@ -1,8 +1,11 @@
-RLPlayer Android – network libraries
+RLPlayer Android – network and APK verification libraries
 
-This notice covers the network dependencies bundled in the Android APK.
+This notice covers the network and APK verification dependencies bundled in the Android APK.
 
 Apache License 2.0 (Apache-2.0.txt)
+
+  apksig 8.8.2 — The Android Open Source Project
+  https://android.googlesource.com/platform/tools/apksig.git/
 
   OkHttp 4.12.0 — Square, Inc. and contributors
   https://github.com/square/okhttp/tree/parent-4.12.0
