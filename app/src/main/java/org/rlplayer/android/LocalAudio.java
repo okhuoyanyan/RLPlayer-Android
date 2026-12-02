@@ -238,7 +238,7 @@ final class LocalAudio {
         if (incompatibleDsdConversionEffects(effects))
             throw new IOException(UiStrings.t("DSD 至 DSD 使用专用滤波链，请关闭 PCM 音效与手动分级"));
         String header = NativeDsp.probeDsd(inputFd);
-        if (header == null || header.isEmpty()) throw new IOException(UiStrings.t("无法识别 DSF／未压缩 DFF 格式"));
+        if (header == null || header.isEmpty()) throw new IOException(UiStrings.t("无法识别 DSF／DFF 格式"));
         DsdSource original = new DsdSource(new JSONObject(header));
         if (original.level != 64 || !supportsDsd64Conversion(multiple)
                 || original.channels < 1 || original.channels > 2)

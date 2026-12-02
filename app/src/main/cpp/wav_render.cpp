@@ -2360,7 +2360,64 @@ std::string render_dsd(int input_fd, int output_fd, unsigned multiple, const std
 
 namespace {
 
+// Lazily build a sparse, monotone index. A seek skips compressed frames
+// without decoding them; retain only the one frame intersecting a block.
+struct DstFrames {
+    uint64_t next=0, end=0, cached=UINT64_MAX;
+    uint32_t frames=0;
+    struct Entry {uint64_t pos;uint32_t size;};
+    std::vector<Entry> entries;
+    std::vector<uint8_t> decoded;
+
+    void scan_one(int fd){
+        using namespace rta::audio::dsd_detail;
+        uint8_t h[12];
+        if(end-next<12)throw std::runtime_error("DST 帧数少于声明的时长");
+        read_at(fd,next,h,12);
+        auto length=rdb64(h+4);
+        next+=12;
+        if(length>end-next || (length&1)>end-next-length)throw std::runtime_error("DST 帧已被截断");
+        if(std::memcmp(h,"FRTE",4)==0){
+            if(frames || length!=6)throw std::runtime_error("DST 帧率信息有误");
+            read_at(fd,next,h,6);frames=rdb32(h);
+            if(!frames || frames>2000000 || rdb16(h+4)!=75)throw std::runtime_error("DST 帧率或长度不受支持");
+        } else if(std::memcmp(h,"DSTF",4)==0){
+            if(!frames || !length || length>65536 || entries.size()>=frames)throw std::runtime_error("DST 帧序列无效");
+            entries.push_back({next,uint32_t(length)});
+        }
+        next+=length+(length&1);
+    }
+
+    void read(int fd,uint64_t byte,size_t count,unsigned channels,uint8_t* out,
+              const std::function<bool()>& cancelled){
+        while(count){
+            uint64_t index=byte/4704;
+            if(index>=frames)throw std::runtime_error("DST 读取位置越界");
+            if(index!=cached){
+                while(index>=entries.size() || (index==frames-1 && next<end)){
+                    check_cancelled(cancelled);scan_one(fd);
+                }
+                auto entry=entries[index];
+                std::vector<uint8_t> encoded(entry.size);
+                read_at(fd,entry.pos,encoded.data(),encoded.size());
+                decoded=rta::audio::dst::decode(encoded,channels,4704);
+                if(decoded.size()!=4704*channels)throw std::runtime_error("DST 解码长度不正确");
+                cached=index;
+            }
+            size_t take=std::min<size_t>(count,4704-byte%4704);
+            std::memcpy(out,decoded.data()+byte%4704*channels,take*channels);
+            byte+=take;out+=take*channels;count-=take;
+        }
+    }
+};
+
 struct DsdLayout {
+    bool dst_marker=false;
+    std::shared_ptr<DstFrames> dst;
+    void read_dff(int fd,uint64_t byte,size_t count,uint8_t* data,const std::function<bool()>& cancel) const {
+        if(dst)dst->read(fd,byte,count,channels,data,cancel);
+        else read_at(fd,offset+byte*channels,data,count*channels);
+    }
     bool dsf = false;
     bool lsb_first = false;
     uint32_t rate = 0, channels = 0, block = 4096, pcm_rate = 0, level = 0;
@@ -2439,8 +2496,10 @@ void parse_dff_properties(int fd, uint64_t start, uint64_t end,
             layout.channels = rdb16(bytes.data());
         } else if (is_tag(bytes.data(), "CMPR") && length >= 4) {
             read_at(fd, body, bytes.data(), 4);
-            if (!is_tag(bytes.data(), "DSD ")) throw std::runtime_error("仅支持未压缩 DFF，DST 不可用");
-            uncompressed = true;
+            if (uncompressed || layout.dst_marker)throw std::runtime_error("DFF 重复声明压缩格式");
+            uncompressed=is_tag(bytes.data(),"DSD ");
+            layout.dst_marker=is_tag(bytes.data(),"DST ");
+            if(!uncompressed&&!layout.dst_marker)throw std::runtime_error("未知 DFF 压缩格式");
         }
         pos = body + length + (length & 1);
     }
@@ -2452,7 +2511,7 @@ DsdLayout inspect_dff(int fd, uint64_t file_size) {
     read_at(fd, 0, bytes.data(), 16);
     const auto form_size = rdb64(bytes.data() + 4);
     if (form_size > file_size - 12 || form_size < 4) throw std::runtime_error("DFF 容器被截断");
-    if (!is_tag(bytes.data() + 12, "DSD ")) throw std::runtime_error("仅支持未压缩 DFF，DST 不可用");
+    if (!is_tag(bytes.data() + 12, "DSD ")) throw std::runtime_error("DFF 文件头无效");
     const uint64_t end = 12 + form_size;
     DsdLayout layout;
     bool uncompressed = false;
@@ -2468,12 +2527,24 @@ DsdLayout inspect_dff(int fd, uint64_t file_size) {
             if (layout.offset) throw std::runtime_error("DFF 包含多个 DSD 数据块");
             layout.offset = body;
             layout.data_bytes = length;
-        } else if (is_tag(bytes.data(), "DST ") || is_tag(bytes.data(), "DSTI")) {
-            throw std::runtime_error("仅支持未压缩 DFF，DST 不可用");
+        } else if (is_tag(bytes.data(), "DST ")) {
+            if(layout.dst)throw std::runtime_error("多个 DST 容器");
+            layout.dst=std::make_shared<DstFrames>();
+            layout.dst->next=body;
+            layout.dst->end=body+length;
+            for(int i=0;!layout.dst->frames && i<4096;i++)layout.dst->scan_one(fd);
         }
         pos = body + length + (length & 1);
     }
-    if (pos < end || !uncompressed || !layout.offset || !layout.channels || layout.channels > 2)
+    if(layout.dst){
+        if(pos!=end || !layout.dst_marker || !layout.dst->frames || layout.offset ||
+            layout.rate!=2822400 || !layout.channels || layout.channels>6)
+            throw std::runtime_error("DST DFF 需要有效的 1 至 6 声道 DSD64");
+        layout.bits=uint64_t(layout.dst->frames)*37632;
+        layout.data_bytes=layout.bits/8*layout.channels;
+        return layout;
+    }
+    if (pos < end || !uncompressed || !layout.offset || !layout.channels || layout.channels > 6)
         throw std::runtime_error("DFF 缺少未压缩数据或有效声道信息");
     if (layout.data_bytes % layout.channels) throw std::runtime_error("DFF 数据未按声道对齐");
     layout.bits = layout.data_bytes / layout.channels * 8;
@@ -2502,7 +2573,7 @@ DsdLayout inspect_dsd(int fd, uint64_t size) {
 }
 
 std::string dsd_result(const DsdLayout& layout, uint64_t frames) {
-    return std::string("{\"ok\":true,\"sourceFormat\":\"") + (layout.dsf ? "DSF" : "DFF") +
+    return std::string("{\"ok\":true,\"dstCompressed\":") + (layout.dst?"true":"false") + ",\"sourceFormat\":\"" + (layout.dsf ? "DSF" : "DFF") +
            "\",\"sourceDsdRate\":" + std::to_string(layout.rate) +
            ",\"sourceDsdLevel\":" + std::to_string(layout.level) +
            ",\"sourceDsdFrames\":" + std::to_string(layout.bits) +
@@ -2560,7 +2631,7 @@ StreamPcmInput streaming_dsd_pcm(int fd, const std::function<bool()>& cancelled)
             const auto count = static_cast<size_t>(std::min<uint64_t>(layout.block, length - byte_cursor));
             const auto nbits = static_cast<size_t>(std::min<uint64_t>(count * 8, layout.bits - byte_cursor * 8));
             const uint64_t base = layout.offset + byte_cursor * layout.channels;
-            if (!layout.dsf) read_at(fd, base, interleaved.data(), count * layout.channels);
+            if (!layout.dsf) layout.read_dff(fd,byte_cursor,count,interleaved.data(),cancelled);
             for (unsigned ch = 0; ch < layout.channels; ++ch) {
                 if (layout.dsf) {
                     read_at(fd, base + ch * (layout.padded ? layout.block : count), packed.data(), count);
@@ -2613,7 +2684,7 @@ StreamPcmInput streaming_dsd_pcm(int fd, const std::function<bool()>& cancelled)
         }
     };
     const auto layout = inspect_dsd(fd, file_info(fd).size);
-    if (!layout.rate) throw std::invalid_argument("无法识别为 DSF 或未压缩 DFF");
+    if (!layout.rate) throw std::invalid_argument("无法识别为 DSF 或 DFF");
     const auto source = std::make_shared<Reader>(fd, layout, cancelled);
     return {layout.pcm_rate, layout.channels, 32, source->frames,
             [source](uint64_t first, size_t count, auto& output) { source->read(first, count, output); }, true};
@@ -2645,7 +2716,7 @@ std::string stream_dsd_wire(int in, int out, const DsdTranscodeMonitor& ring,
         const auto count = static_cast<size_t>(std::min<uint64_t>(layout.block, bytes - offset));
         const auto skip = static_cast<size_t>(first > offset ? first - offset : 0);
         const uint64_t base = layout.offset + offset * 2;
-        if (!layout.dsf) read_at(in, base, interleaved.data(), count * 2);
+        if (!layout.dsf) layout.read_dff(in,offset,count,interleaved.data(),cancelled);
         for (unsigned ch = 0; ch < 2; ++ch) {
             auto& plane = planes[ch];
             plane.resize(count - skip);
@@ -2724,7 +2795,7 @@ std::string transcode_dsd(int input_fd, int output_fd, unsigned multiple, const 
             const auto count = static_cast<size_t>(std::min<uint64_t>(layout.block, bytes - offset));
             block.bits = std::min<uint64_t>(count * 8, layout.bits - offset * 8);
             const uint64_t base = layout.offset + offset * layout.channels;
-            if (!layout.dsf) read_at(input_fd, base, interleaved.data(), count * layout.channels);
+            if (!layout.dsf) layout.read_dff(input_fd,offset,count,interleaved.data(),cancelled);
             for (unsigned ch = 0; ch < layout.channels; ++ch) {
                 auto& plane = block.data[ch];
                 plane.resize(count);
@@ -3142,7 +3213,7 @@ std::string decode_dsd_pcm(int input_fd, int output_fd, const std::function<bool
     std::lock_guard lock(render_mutex);
     check_cancelled(cancelled);
     auto layout = inspect_dsd(input_fd, check_render_files(input_fd, output_fd).size);
-    if (!layout.rate) throw std::invalid_argument("无法识别为 DSF 或未压缩 DFF");
+    if (!layout.rate) throw std::invalid_argument("无法识别为 DSF 或 DFF");
     if (family_base_rate) layout.pcm_rate = layout.rate % 48000 == 0 ? 48000 : 44100;
     const uint64_t frames = dsd_pcm_frames(layout);
     const auto pcm_rate = layout.pcm_rate;
@@ -3168,7 +3239,7 @@ std::string decode_dsd_pcm(int input_fd, int output_fd, const std::function<bool
         const auto count = static_cast<size_t>(std::min<uint64_t>(layout.block, per_channel - offset));
         const auto bit_count = static_cast<size_t>(std::min<uint64_t>(count * 8, layout.bits - offset * 8));
         const uint64_t base = layout.offset + offset * layout.channels;
-        if (!layout.dsf) read_at(input_fd, base, interleaved.data(), count * layout.channels);
+        if (!layout.dsf) layout.read_dff(input_fd,offset,count,interleaved.data(),cancelled);
         for (unsigned ch = 0; ch < layout.channels; ++ch) {
             if (layout.dsf) {
                 read_at(input_fd, base + ch * (layout.padded ? layout.block : count), packed.data(), count);

@@ -1570,7 +1570,7 @@ public final class MainActivity extends Activity {
     private void selectStudioTrack(MusicLibrary.Track track, boolean dsd) {
         awaitingStudioFile = null;
         if (dsd && !eligibleDsfInput(track)) {
-            toast(UiStrings.t("请选择 44.1 / 48 kHz 同族采样率的可解码音源，或 DSF / 未压缩 DFF。"));
+            toast(UiStrings.t("请选择 44.1 / 48 kHz 同族采样率的可解码音源，或 DSF / DFF。"));
             return;
         }
         pcmStudioSource = track;
@@ -1584,7 +1584,7 @@ public final class MainActivity extends Activity {
         if (track == null) { toast(UiStrings.t("先选择一首曲目。")); return; }
         if (pendingExport != null) { toast(UiStrings.t("已有导出任务，可在数字音乐台查看进度或取消。")); return; }
         if (dsf && !eligibleDsfInput(track)) {
-            toast(UiStrings.t("请选择 44.1 / 48 kHz 同族采样率的可解码音源，或 DSF / 未压缩 DFF。")); return;
+            toast(UiStrings.t("请选择 44.1 / 48 kHz 同族采样率的可解码音源，或 DSF / DFF。")); return;
         }
         StudioBank effective = dsf ? settings.withDsd(true, settings.dsdMultiple).forSource(track) : settings;
         if (dsf && !studio.validateDsd(track, effective)) return;
@@ -1852,7 +1852,7 @@ public final class MainActivity extends Activity {
         if (!settings.dsdMode) return studio.validate(track, settings);
         if (track == null) return true;
         if (eligibleDsfInput(track)) return studio.validateDsd(track, settings.forSource(track));
-        toast(UiStrings.t("请选择 44.1 / 48 kHz 同族采样率的可解码音源，或 DSF / 未压缩 DFF。"));
+        toast(UiStrings.t("请选择 44.1 / 48 kHz 同族采样率的可解码音源，或 DSF / DFF。"));
         return false;
     }
 

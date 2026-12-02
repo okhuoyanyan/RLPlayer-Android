@@ -49,7 +49,7 @@ Go 编译产物和依赖许可保存在项目的 .tools 目录。修改 cloudcor
 
 正式包名为 org.rlplayer.android。仓库不含签名密钥和用户数据。开发编号不表示已发布或已通过真机验收。
 
-[Windows 公开项目](https://github.com/okhuoyanyan/RLPlayer2) 提供上游 DSP。安卓版保留了 3.4.0 的移植快照和 3.6.12 的音频分析代码及修改说明，编译不依赖 Windows 源码目录。
+[Windows 公开项目](https://github.com/okhuoyanyan/RLPlayer2) 提供上游 DSP。安卓版保留了 3.4.0 的移植快照和 3.6.12 的音频分析、光盘目录读取代码及修改说明，编译不依赖 Windows 源码目录。
 
 - [GPL-3.0-or-later 许可正文](LICENSE) 和 [DSP 来源与修改](app/src/main/cpp/vendor/rlplayer-3.4.0/SOURCE-NOTICE.txt)
 - [Monkey’s Audio 13.51 来源和三条款 BSD 许可](app/src/main/assets/licenses/mac/NOTICE.txt)
@@ -59,3 +59,5 @@ Go 编译产物和依赖许可保存在项目的 .tools 目录。修改 cloudcor
 - [网络依赖声明](app/src/main/assets/licenses/network/NOTICE.txt)
 - [OpenList 组件与安卓修改](cloudcore/NOTICE.txt) 和 [AGPL-3.0 许可](cloudcore/LICENSE)。含该组件的安装包应随附对应源码及许可。
 - [OPRA 数据署名和许可](app/src/main/assets/headphone-opra/NOTICE.txt)。数据单独使用 CC BY-SA 4.0。
+
+本地文件或目录可以导入未加密的 SACD 和 DVD-Audio 镜像。SACD 双声道与多声道分开列出。首次打开时解出所选单曲，最多保留两首缓存，单曲解码上限 2 GiB。DSD 原始信号与 DST 压缩 DFF 均可读取。DVD-A LPCM 解包代码依据 FFmpeg 的 LGPL-2.1-or-later 许可，原始声明保留在 dvd_audio.h。

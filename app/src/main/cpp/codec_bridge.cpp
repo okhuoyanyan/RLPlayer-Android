@@ -78,7 +78,7 @@ struct Source {
         av_packet_free(&packet);av_frame_free(&frame);
         avcodec_free_context(&dec);avformat_close_input(&fmt);
     }
-    void open(){
+    void open(bool dvd=false){
         file.init();
         fmt=avformat_alloc_context();packet=av_packet_alloc();
         if(!fmt||!packet)throw std::bad_alloc();
@@ -86,7 +86,7 @@ struct Source {
         fmt->flags|=AVFMT_FLAG_CUSTOM_IO;
         fmt->max_streams=32;
         fmt->interrupt_callback={[](void* arg)->int{return static_cast<File*>(arg)->cancel.interrupted();},&file};
-        check(avformat_open_input(&fmt,nullptr,nullptr,nullptr),"音源损坏或封装格式不支持");
+        check(avformat_open_input(&fmt,nullptr,dvd?av_find_input_format("mpeg"):nullptr,nullptr),"音源损坏或封装格式不支持");
         check(avformat_find_stream_info(fmt,nullptr),"无法识别音轨");
         int which=av_find_best_stream(fmt,AVMEDIA_TYPE_AUDIO,-1,-1,nullptr,0);
         check(which,"没有可读取的音轨");
@@ -143,7 +143,7 @@ struct Pcm {
         require(pwrite(fd,b.data(),b.size(),0)==ssize_t(b.size()) &&
                 ftruncate(fd,header()+length+(length&1))==0,"无法写入音频缓存");
     }
-    void append(int fd,AVFrame* f,int count){
+    void append(int fd,AVFrame* f,int count,int offset){
         auto fmt=AVSampleFormat(f->format);
         auto type=av_get_packed_sample_fmt(fmt);
         bool planar=av_sample_fmt_is_planar(fmt);
@@ -159,7 +159,7 @@ struct Pcm {
         unsigned stride=channels*(bits/8);
         require((frames+count)*stride<=uint64_t(2048)*1024*1024,"本机解码缓存上限 2 GiB");
         std::vector<uint8_t> bytes;bytes.reserve(size_t(count)*stride);
-        for(int i=0;i<count;i++)for(int c=0;c<channels;c++){
+        for(int i=offset;i<offset+count;i++)for(int c=0;c<channels;c++){
             auto ptr=f->extended_data[planar?c:0]+(planar?i:i*channels+c)*width;
             uint32_t sample=0;
             if(type==AV_SAMPLE_FMT_U8)sample=uint32_t(int(*ptr)-128)<<24;
@@ -240,14 +240,16 @@ std::string jsonString(const std::string& s){
     return out+'"';
 }
 
-std::string inspect(int in,int out,int64_t limit,const ThreadCancellation& cancel){
-    Source s{{in,cancel}};s.open();
+std::string inspect(int in,int out,int64_t limit,const ThreadCancellation& cancel, int64_t skip=0, int dvdRate=0, int dvdChannels=0){
+    Source s{{in,cancel}};s.open(dvdRate!=0);
     auto p=s.stream->codecpar;
     int bits=p->bits_per_raw_sample?p->bits_per_raw_sample:p->bits_per_coded_sample;
     if(bits>0&&bits<=32)bits=bits<=16?16:bits<=24?24:32;
     else bits=0;
     unsigned mask=p->ch_layout.order==AV_CHANNEL_ORDER_NATIVE?unsigned(p->ch_layout.u.mask):0;
     Pcm wav{p->sample_rate,p->ch_layout.nb_channels,bits,false,mask};
+    if(dvdRate) require(p->codec_id==AV_CODEC_ID_MLP && dvdRate==wav.rate && dvdChannels==wav.channels,
+                        "DVD-Audio 轨道参数不匹配");
     int64_t declared=s.frames();
     if(out>=0){
         struct stat st{};
@@ -271,9 +273,11 @@ std::string inspect(int in,int out,int64_t limit,const ThreadCancellation& cance
                 int got=avcodec_receive_frame(s.dec,s.frame);
                 if(got==AVERROR(EAGAIN)||got==AVERROR_EOF)break;
                 check(got,"解码失败，文件可能已损坏");
-                int n=s.frame->nb_samples;
+                int offset=int(std::min<int64_t>(s.frame->nb_samples,skip));
+                skip-=offset;
+                int n=s.frame->nb_samples-offset;
                 if(limit)n=std::min<int64_t>(n,limit-wav.frames);
-                if(n>0)wav.append(out,s.frame,n);
+                if(n>0)wav.append(out,s.frame,n,offset);
                 av_frame_unref(s.frame);
                 if(limit && wav.frames>=uint64_t(limit))break;
             }
@@ -282,6 +286,7 @@ std::string inspect(int in,int out,int64_t limit,const ThreadCancellation& cance
         if(!wav.frames || (!limit&&exact&&declared>0&&uint64_t(declared)!=wav.frames))
             throw std::runtime_error(std::string(avcodec_get_name(p->codec_id))+" 音轨不完整 · 解码 "
                 +std::to_string(wav.frames)+" / "+std::to_string(declared)+" 帧");
+        if(dvdRate)require(wav.frames==uint64_t(limit),"MLP 音轨不完整");
         wav.publish(out);
     }
     return "{\"rate\":"+std::to_string(wav.rate)+",\"channels\":"+std::to_string(wav.channels)
@@ -309,3 +314,5 @@ Java_org_rlplayer_android_NativeDsp_containerAudio(JNIEnv* env,jclass,jint input
     catch(const std::exception& e){throw_java_io(env,e.what());}
     return nullptr;
 }
+
+#include "disc_audio.inc"

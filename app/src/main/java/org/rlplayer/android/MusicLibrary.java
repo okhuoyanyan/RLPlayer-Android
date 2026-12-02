@@ -1256,10 +1256,75 @@ public final class MusicLibrary {
         return !first.isEmpty() ? first : !second.isEmpty() ? second : third;
     }
 
+    List<String> indexDisc(Uri source, Uri image, String name, long size, long modified,
+                           String pass, boolean reveal, Uri cover) throws IOException {
+        var tracks = DiscAudioProvider.contents(context, image);
+        String imageId = trackId(context, image);
+        String version = size + "-" + (modified > 0 ? modified : System.currentTimeMillis());
+        File picture = new File(artworkDir, imageId + "-sidecar.jpg");
+        String artwork = cover != null && AudioMetadata.sidecarArtwork(context, cover, picture) ? picture.getName() : "";
+        var ids = new java.util.ArrayList<String>();
+        SQLiteDatabase db = store.getWritableDatabase();
+        db.beginTransaction();
+        try {
+            if (source.equals(image)) {
+                db.execSQL("INSERT OR IGNORE INTO sources(uri,kind) VALUES(?,?)",new Object[]{source.toString(), FILE});
+                db.delete("source_tracks", "source=?", new String[]{source.toString()});
+            }
+            for (int i=0;i<tracks.length();i++) {
+                checkInterrupted();
+                var t=tracks.getJSONObject(i);
+                String key=t.getString("key");
+                String id=digestId(imageId+key);
+                Uri part=DiscAudioProvider.uri(context,image,key,version);
+                boolean dsd=key.startsWith("#sacd=");
+                String area=dsd?(t.getInt("disc")==1?"2ch":"mch"):"DVD-A";
+                ContentValues e=new ContentValues();
+                e.put("id",id);
+                e.put("uri",part.toString());
+                e.put("source_name",name+key+(dsd?".dff":".wav"));
+                e.put("wav_meta_version",WAV_METADATA_VERSION);
+                e.put("title",t.getString("title"));
+                e.put("artist",firstTag(t.optString("artist"),t.optString("albumArtist"),"未知艺人"));
+                e.put("album",firstTag(t.optString("album"),withoutExtension(name),"光盘")+" · "+area);
+                e.put("album_artist",t.optString("albumArtist"));
+                e.put("track_number",t.getInt("track"));
+                e.put("disc_number",t.getInt("disc"));
+                e.put("dsd_rate",dsd?t.getInt("rate"):0);
+                e.put("dsd_level",dsd?64:0);
+                e.put("duration",t.getLong("duration"));
+                e.put("rate",dsd?176400:t.getInt("rate"));
+                e.put("bits",t.getInt("bits"));
+                e.put("mime",dsd?"audio/x-dff":"audio/wav");
+                e.put("artwork",artwork);
+                e.put("size",-1);
+                e.put("modified",modified);
+                if (reveal) e.put("hidden",0);
+                if (db.update("tracks",e,"id=?",new String[]{id})==0) db.insertOrThrow("tracks",null,e);
+                db.execSQL("INSERT OR REPLACE INTO source_tracks(source,track,scan,uri) VALUES(?,?,?,?)",
+                        new Object[]{source.toString(),id,pass,part.toString()});
+                ids.add(id);
+            }
+            db.setTransactionSuccessful();
+        } catch(org.json.JSONException corrupt){throw new IOException(corrupt);}
+        finally { db.endTransaction(); }
+        return ids;
+    }
+
     private void visit(Uri source, Uri uri, String name, String mime, long size, long modified, String pass,
                        boolean reveal, long current, Counter counter, Uri cover) {
         counter.visited++;
-        if (AudioMetadata.candidate(name, mime)) {
+        if (name.toLowerCase(Locale.ROOT).endsWith(".iso")) {
+            if (NetworkMusicSource.cloud(context, uri) != null) return;
+            try {
+                for (String id:indexDisc(source,uri,name,size,modified,pass,reveal,cover))
+                    if (counter.unique.add(id)) counter.imported++;
+                counter.metadataUpdated = true;
+            } catch (IOException unavailable) {
+                if (source.equals(uri)) throw new IllegalArgumentException(unavailable.getMessage(),unavailable);
+                counter.failed++;
+            }
+        } else if (AudioMetadata.candidate(name, mime)) {
             String id = trackId(context, uri);
             SQLiteDatabase db = store.getWritableDatabase();
             String sourceName = name;

@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SHA = "7f607a00dd0d28a729d5a4811205812eef01cf6ef6155025febb6f36a9062d52"
 RELEASE = "ffmpeg-9.0"
 NDK = "27.0.12077973"
-DEMUX = "ape,wv,flac,wav,mp3,mov,ogg,asf,matroska,aiff,aac,tta,dsf,iff,mlp,truehd,caf"
+DEMUX = "ape,wv,flac,wav,mp3,mov,ogg,asf,matroska,aiff,aac,tta,dsf,iff,mlp,truehd,caf,mpegps"
 MUX = "flac,wav,mp3,ipod,ogg,opus,asf,wv"
 DEC = ("ape,wavpack,flac,alac,mp3float,mp2float,aac,opus,vorbis,wmav1,wmav2,wmapro,wmalossless,"
        "tta,mlp,truehd,ac3,eac3,dca,pcm_s16le,pcm_s24le,pcm_s32le,pcm_s16be,pcm_s24be,pcm_s32be,"

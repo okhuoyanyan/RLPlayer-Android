@@ -21,6 +21,8 @@
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:usesCleartextTraffic="true">
         <uses-native-library android:name="libOpenCL.so" android:required="false" />
+        <provider android:name=".DiscAudioProvider" android:authorities="${applicationId}.disc"
+            android:exported="false" />
         <provider android:name=".NetworkMusicProvider"
             android:authorities="${applicationId}.network-music"
             android:exported="false" />
