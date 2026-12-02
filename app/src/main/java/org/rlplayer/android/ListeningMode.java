@@ -106,10 +106,10 @@ enum ListeningMode {
 
     JSONObject options(JSONObject savedEffects) {
         try {
-            if (this == BIT_PERFECT) return new JSONObject().put("playbackMode", id);
+            if (this == BIT_PERFECT) return new JSONObject().put("playbackMode", id).put("boundRoute",savedEffects==null?null:savedEffects.opt("boundRoute"));
             JSONObject playback = savedEffects == null ? new JSONObject() : new JSONObject(savedEffects.toString());
             if (this == CUSTOM) return playback;
-            JSONObject daily = new JSONObject().put("outputBits", 24);
+            JSONObject daily = new JSONObject().put("outputBits", 24).put("boundRoute",playback.opt("boundRoute"));
             // Style presets keep the earphone correction, independent of saved upsampling and SDM options.
             if (playback.has("eq") && !playback.isNull("eq")) daily.put("eq", playback.getJSONArray("eq"));
             if (playback.has("eqPreampDb") && !playback.isNull("eqPreampDb")) {

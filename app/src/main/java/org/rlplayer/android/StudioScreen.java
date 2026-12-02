@@ -140,13 +140,14 @@ final class StudioScreen {
         LinearLayout rateWords = ui.stack();
         rateWords.addView(ui.label(dsd ? UiStrings.t("SDM 输出") : UiStrings.t("PCM 输出"), 12, ui.muted, false));
         String output = dsd              ? "DSD" + config.dsdMultiple
+                : config.effects.has("clockRate") && !config.bypass ? (config.effects.optInt("clockRate")==-1?"跨族":"固定")
                 : config.multiplier == 1 ? UiStrings.t("源采样率")
                                          : config.multiplier + "×";
         rateWords.addView(ui.label(output, 27, ui.ink, true));
         rateHead.addView(rateWords, ui.weight());
         String spec = input == 0 ? UiStrings.t("选择倍率")
                 : dsd            ? MainActivity.dsdRate(dsd64Source ? track.sourceDsdRate * (config.dsdMultiple / 64) : input * config.dsdMultiple)
-                                 : MainActivity.rate(input * config.multiplier);
+                                 : MainActivity.rate(config.effects.has("clockRate")&&!config.bypass?OutputPolicy.target(config.effects,input):input * config.multiplier);
         rateHead.addView(ui.label(spec, 13, ui.muted, false));
         rateHead.setMinimumHeight(ui.dp(48));
         rateHead.setTag("studio-rate");
@@ -499,14 +500,16 @@ final class StudioScreen {
                             config.dsdMultiple == n, () -> changeSdm(config, format, n, config.effects.optInt("twoStage")));
                 }
             }
-        } else
+        } else {
+            sheet.option("跨族或固定采样率","先转换整首曲目，再启动播放",config.effects.has("clockRate"),()->clockRate(config));
             for (int n : new int[] {1, 2, 4, 8, 16, 32}) {
                 String[] supported = n == 1 ? new String[] {config.preset} : available(input, n);
                 if (supported.length == 0)
                     continue;
-                sheet.option(n == 1 ? UiStrings.t("原采样率") : n + "×", MainActivity.rate(input * n), config.multiplier == n,
+                sheet.option(n == 1 ? UiStrings.t("原采样率") : n + "×", MainActivity.rate(input * n), !config.effects.has("clockRate")&&config.multiplier == n,
                         () -> selectFactor(config, n, supported));
             }
+        }
         sheet.present();
     }
 
@@ -611,6 +614,11 @@ final class StudioScreen {
 
     private void advanced(StudioBank c, MusicLibrary.Track track, int input) {
         PlayerSheet sheet = new PlayerSheet(activity, UiStrings.t("高级音频设置"));
+        sheet.option("本组输出设备",c.effects.optString("boundName","跟随设备页"),false,()->routes(c));
+        if(!c.dsdMode){
+            sheet.option("声道与微调","按设备输出或折叠为立体声",false,()->channels(c));
+            sheet.option("输出缓冲与渐变","系统音轨缓冲 · PCM 曲首曲尾",false,()->timing(c));
+        }
         sheet.option("波形选段循环","对当前歌曲选段，切换 A–D 组时保留",false,()->LoopEditor.show(activity));
         int stages = c.effects.optInt("twoStage");
         sheet.option(UiStrings.t("两段升频"),
@@ -816,6 +824,85 @@ final class StudioScreen {
         }
     }
 
+    private void routes(StudioBank c) {
+        PlayerSheet sheet=new PlayerSheet(activity,"绑定 "+(char)('A'+activity.bank())+" 组输出");
+        String key=c.effects.optString("boundRoute","");
+        activity.hint(sheet.body,"设备缺席或系统未按指定路由输出时停止播放。USB 独占需先在设备页连接并授权。");
+        sheet.option("跟随设备页","解除本组绑定",key.isEmpty(),()->bind(c,"",""));
+        String usb=activity.bankUsbKey();
+        if(!usb.isEmpty()){
+            String name="USB 独占 · "+activity.bankUsbName();
+            sheet.option(name,"仅在设备页选中同一台 DAC 时播放",usb.equals(key),()->bind(c,usb,name));
+        }
+        var manager=activity.getSystemService(android.media.AudioManager.class);
+        for(var d:manager.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)){
+            String id=OutputPolicy.key(d);
+            String name=RoutedAudioDevice.update(RoutedAudioDevice.UNKNOWN,d).label();
+            sheet.option(name,"Android · #"+d.getId(),key.equals(id),()->bind(c,id,name));
+        }
+        sheet.present();
+    }
+    private void bind(StudioBank c,String id,String label){
+        JSONObject e=copy(c);
+        if(id.isEmpty()){e.remove("boundRoute");e.remove("boundName");}
+        else{put(e,"boundRoute",id);put(e,"boundName",label);}
+        activity.saveBank(c.withPcm(c.multiplier,c.preset,e));
+    }
+    private void channels(StudioBank c){
+        PlayerSheet s=new PlayerSheet(activity,"声道输出");
+        boolean force=c.effects.optBoolean("stereoOnly");
+        activity.hint(s.body,"原采样率的整数 PCM 可按设备输出多声道。设备不支持或启用双声道处理时折叠为立体声。微调只作用于最终输出声道，原生 DSD 不受影响。");
+        s.option("自动识别","",!force,()->saveEffect(c,"stereoOnly",false));
+        s.option("始终输出立体声","",force,()->saveEffect(c,"stereoOnly",true));
+        String[] names={"前左","前右","中置","低音","后左","后右","侧左","侧右"};
+        org.json.JSONArray values=c.effects.optJSONArray("channelDb");
+        for(int i=0;i<8;i++){
+            int ch=i;double old=values==null?0:values.optDouble(i,0);
+            s.option(names[i],old+" dB",false,()->{
+                LinearLayout body=editor(activity.ui());
+                EditText f=numberField(body,"输出增益 · −30 至 0 dB",old);
+                PlayerDialog d=activity.dialog().setTitle(names[ch]).setView(body).setNegativeButton("取消",null)
+                        .setPositiveButton("保存",null).create();
+                d.setOnShowListener(v->d.getButton(PlayerDialog.BUTTON_POSITIVE).setOnClickListener(w->{
+                    Double gain=number(f,-30,0,true);if(gain==null)return;
+                    org.json.JSONArray db=new org.json.JSONArray();
+                    for(int j=0;j<8;j++)db.put((Object)(j==ch?gain.doubleValue():values==null?0:values.optDouble(j,0)));
+                    d.dismiss();saveEffect(c,"channelDb",db);
+                }));
+                d.show();
+            });
+        }
+        s.option("重置全部声道","",false,()->saveEffect(c,"channelDb",null));s.present();
+    }
+    private void timing(StudioBank c){
+        LinearLayout body=editor(activity.ui());
+        EditText buffer=numberField(body,"Android 缓冲 · 20–500 ms，留空自动",c.effects.optDouble("bufferMs",Double.NaN));
+        EditText fade=numberField(body,"PCM 淡入淡出 · 0–500 ms，优先于自动过渡",c.effects.optInt("fadeMs"));
+        PlayerDialog d=activity.dialog().setTitle("输出缓冲与渐变").setView(body)
+                .setNegativeButton("取消",null).setPositiveButton("保存",null).create();
+        d.setOnShowListener(v->d.getButton(PlayerDialog.BUTTON_POSITIVE).setOnClickListener(w->{
+            Double a=number(buffer,20,500,true),b=number(fade,0,500,true);
+            if(a==null||b==null)return;
+            JSONObject e=copy(c);
+            put(e,"bufferMs",a==0?null:Math.round(a));put(e,"fadeMs",b==0?null:Math.round(b));
+            d.dismiss();activity.saveBank(c.withPcm(c.multiplier,c.preset,e));
+        }));
+        d.show();
+    }
+    private void clockRate(StudioBank c){
+        PlayerSheet s=new PlayerSheet(activity,"PCM 目标采样率");
+        activity.hint(s.body,"使用独立的采样率转换滤波器，先缓存整首。设备不支持时可能以较低采样率试听，实际值见信号链。");
+        int current=c.effects.optInt("clockRate");
+        s.option("切换 44.1 / 48 kHz 系列","保持原倍率",current==-1,()->saveClock(c,-1));
+        for(int rate:OutputPolicy.rates)s.option(MainActivity.rate(rate),"固定",current==rate,()->saveClock(c,rate));
+        s.present();
+    }
+    private void saveClock(StudioBank c,int rate){
+        JSONObject e=copy(c);
+        for(String field:new String[]{"twoStage","taps","phaseMix","firAtten","firTransition"})e.remove(field);
+        put(e,"clockRate",rate);
+        activity.saveBank(c.withPcm(1,c.preset,e));
+    }
     private void editFilter(StudioBank c) {
         LinearLayout body=editor(activity.ui());
         body.addView(activity.ui().label("留空恢复预设。目标能否达到取决于窗函数与抽头数，请查看测量曲线。",13,activity.ui().muted,false));
@@ -912,6 +999,7 @@ final class StudioScreen {
         if (available.length == 0) return;
         String preset = Arrays.asList(available).contains(config.preset) ? config.preset : available[0];
         JSONObject effects = copy(config);
+        effects.remove("clockRate");
         if (config.multiplier != factor || !preset.equals(config.preset)) effects.remove("phaseMix");
         if (factor == 1) {effects.remove("taps");effects.remove("firAtten");effects.remove("firTransition");}
         if (factor < 8 && effects.optInt("twoStage") == 2) effects.remove("twoStage");

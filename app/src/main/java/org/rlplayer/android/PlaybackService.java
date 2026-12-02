@@ -117,7 +117,7 @@ public final class PlaybackService extends Service {
         public final boolean usbNativeDsdRequested, usbNativeDsdActive;
         public final int usbNativeDsdRate;
         public final int sourceRate, sourceBits, sourcePcmRate, targetRate, engineBits, engineValidBits,
-                monitorRate, monitorBits, gpuDispatchBlocks, sdmOrder, audioTrackRate, androidRouteType, sourcePcmBits;
+                monitorRate, monitorBits, gpuDispatchBlocks, sdmOrder, audioBufferFrames, audioTrackRate, androidRouteType, sourcePcmBits;
         public final int[] routeAdvertisedRates;
         public final double peakGainDb, peakExtraAttenuationDb, productionRealtimeX, recentRealtimeX,
                 conservativeRealtimeX, startupConservativeX, sdmDitherLsb;
@@ -230,6 +230,7 @@ public final class PlaybackService extends Service {
             monitorBits = floatPlaybackSource && audioTrackEncoding == AudioFormat.ENCODING_PCM_16BIT ? 16
                     : floatPlaybackSource && audioTrackEncoding == AudioFormat.ENCODING_PCM_24BIT_PACKED ? 24
                     : state.monitorBits;
+            audioBufferFrames=service.pcm==null?0:service.pcm.bufferFrames();
             audioTrackRate = service.pcm == null ? 0 : service.pcm.configuredTrackRate();
             androidRouteType = service.pcm == null ? service.systemRoute.type : service.pcm.route().type;
             usbExclusive = service.usbExclusiveRequested();
@@ -558,7 +559,7 @@ public final class PlaybackService extends Service {
                 UsbDevice detached = Build.VERSION.SDK_INT >= 33
                         ? event.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice.class)
                         : event.getParcelableExtra(UsbManager.EXTRA_DEVICE);
-                if (usbSelection != null && (usbSelection.model(detached) || usbExclusiveDevice() == null)) {
+                if (usbExclusiveRequested() && usbSelection != null && (usbSelection.model(detached) || usbExclusiveDevice() == null)) {
                     UsbDevice current = usbExclusiveDevice();
                     if (current == null || detached == null || current.getDeviceName().equals(detached.getDeviceName()))
                         stopDetachedUsb();
@@ -822,14 +823,24 @@ public final class PlaybackService extends Service {
                 && Boolean.getBoolean("rlplayer.test.silent");
     }
 
-    public boolean usbExclusiveRequested() { return usbSelection != null; }
+    public boolean usbExclusiveRequested() {
+        String k=processing.effects.optString("boundRoute");
+        return k.isEmpty()?usbSelection!=null:k.startsWith("usb:");
+    }
+
+    String selectedUsbKey(){
+        UsbRoute s=usbSelection;
+        if(s==null||resolveUsbDevice(s)==null)return "";
+        return "usb:"+OutputPolicy.digest(s.vendor+"/"+s.product+"/"+(s.serial.isEmpty()?s.name:s.serial));
+    }
 
     public String usbExclusiveLabel() { return usbSelection == null ? "" : usbSelection.label; }
 
     public float usbExclusiveVolume() { return usbGain; }
 
     public UsbDevice usbExclusiveDevice() {
-        return resolveUsbDevice(usbSelection);
+        String k=processing.effects.optString("boundRoute");
+        return k.isEmpty()||k.equals(selectedUsbKey())?resolveUsbDevice(usbSelection):null;
     }
 
     private String usbSerial(UsbDevice device) {
@@ -902,6 +913,8 @@ public final class PlaybackService extends Service {
             message = "USB DAC 已断开，已自动切回本机输出";
             routeFallbackNotice = UiStrings.t("USB DAC 已断开，已自动切回本机输出");
         }
+        if(processing.effects.optString("boundRoute").startsWith("usb:"))
+            message=routeFallbackNotice="绑定的 USB 设备已断开，已停止播放。";
         error = "";
         publish();
     }
@@ -1172,7 +1185,7 @@ public final class PlaybackService extends Service {
         eqPreviewTrack = trackId;
         JSONObject preview = new JSONObject();
         try {
-            for (String key : new String[]{"volumeDb", "headroomDb"})
+            for (String key : new String[]{"volumeDb", "headroomDb", "boundRoute","boundName"})
                 if (beforeEqPreview.effects.has(key)) preview.put(key, beforeEqPreview.effects.get(key));
             for (String key : new String[]{"eq", "eqPreampDb", "headphoneEq"})
                 if (draft.has(key)) preview.put(key, draft.get(key));
@@ -1310,8 +1323,15 @@ public final class PlaybackService extends Service {
             fail(UiStrings.t("此目录只播放离线缓存。请先缓存歌曲或允许在线播放。"));
             return;
         }
+        String binding=options.effects.optString("boundRoute");
+        if(!binding.isEmpty() && (!binding.startsWith("usb:") ? OutputPolicy.find(audio,binding)==null
+                : !binding.equals(selectedUsbKey()) || usbExclusiveDevice()==null || !usbManager.hasPermission(usbExclusiveDevice()))){
+            fail("本组绑定的输出不可用，播放已停止。请连接设备，或在音乐台解除绑定。");
+            return;
+        }
         UsbDevice selectedUsb = usbExclusiveDevice();
         if (usbExclusiveRequested() && (selectedUsb == null || usbManager == null || !usbManager.hasPermission(selectedUsb))) {
+            if(!binding.isEmpty()){fail("本组 USB 输出已断开");return;}
             resetUsbSelectionToSystem();
             selectedUsb = null;
             if (!diagnosticQueue && FloatDecodePolicy.supports(track)) nextRoute = sharedDecodeRoute(true);
@@ -1373,7 +1393,7 @@ public final class PlaybackService extends Service {
                 return;
             }
             boolean nativePcm = track.isCueTrack() || nativeFormat(track);
-            if (nativePcm || ContainerAudio.supports(track) || usb != null || options.requiresDsp() || preferFloat) {
+            if (nativePcm || ContainerAudio.supports(track) || usb != null || options.requiresDsp() || OutputPolicy.needsPcm(options.effects) || preferFloat) {
                 if (local == null) throw new IOException(UiStrings.t("无法创建本机音频缓存"));
                 Uri source = track.uri;
                 if (rawRequested && usb != null && usb.supportsNativeDsd() && !options.requiresDsp()
@@ -1455,7 +1475,7 @@ public final class PlaybackService extends Service {
                     try { platform = ContainerAudio.supports(track)? ContainerAudio.decode(this,source,decoded,0)
                             : PlatformPcmDecoder.decode(this, source, decoded); }
                     catch (IOException unavailable) {
-                        if (ContainerAudio.supports(track) || !preferFloat || options.requiresDsp() || Thread.currentThread().isInterrupted()
+                        if (ContainerAudio.supports(track) || !preferFloat || options.requiresDsp() || OutputPolicy.needsPcm(options.effects) || Thread.currentThread().isInterrupted()
                                 || unavailable instanceof java.io.InterruptedIOException) throw unavailable;
                         openSystem(currentTicket, track, "preferred_system_fallback");
                         return;
@@ -1718,6 +1738,10 @@ public final class PlaybackService extends Service {
             if (incoming != null && sameAdaptiveTrack(incoming.right, current()))
                 adaptiveTransition = incoming.transitionLabel() + " · 淡出 " + incoming.outMs + " ms · 淡入 " + in + " ms";
         }
+        String key=processing.effects.optString("boundRoute");
+        AudioDeviceInfo chosen=key.isEmpty()||usb!=null?null:OutputPolicy.find(audio,key);
+        if(usb==null&&!key.isEmpty()&&chosen==null){fail("所绑定的设备已断开");return;}
+        pcm.configure(processing.effects,chosen);
         pcm.usbGain(usbGain);
         pcm.setCueTimeline(cueTimeline);
         if (usb != null) {
@@ -2969,6 +2993,7 @@ public final class PlaybackService extends Service {
             this.absolute = absolute;
             try {
                 this.effects = effects == null ? new JSONObject() : new JSONObject(effects.toString());
+                new OutputPolicy(this.effects);
                 dsd = this.effects.optInt("dsdMultiple", 0);
                 if (dsd != 0 && (dsd < 64 || dsd > 1024 || (dsd & (dsd - 1)) != 0)) {
                     throw new IllegalArgumentException(UiStrings.t("DSD 试听倍率无效"));
@@ -2980,6 +3005,8 @@ public final class PlaybackService extends Service {
 
         int destination(int source) {
             if (absolute > 0) return absolute;
+            int policy=OutputPolicy.target(effects,source);
+            if(policy!=0)return policy<0?Integer.MAX_VALUE:policy;
             if (source < 1) return 0;
             return source > MAX_NATIVE_RATE / multiplier ? Integer.MAX_VALUE : source * multiplier;
         }
@@ -3001,6 +3028,7 @@ public final class PlaybackService extends Service {
         }
 
         String pcmPreset(int sourceRate, int targetRate) throws IOException {
+            if(effects.has("clockRate"))return "";
             if (targetRate <= 0 || targetRate == sourceRate || !preset.isEmpty()) return preset;
             List<String> available = java.util.Arrays.asList(NativeDsp.supportedPresetNamesForRates(sourceRate, targetRate));
             if (available.isEmpty()) throw new IOException(UiStrings.t("该源采样率和升频倍率没有可用的滤波器"));

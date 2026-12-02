@@ -87,6 +87,8 @@ public final class MainActivity extends Activity {
     private long artworkRevision;
     private MusicLibrary library;
     private PlaybackService service;
+    String bankUsbKey(){return service==null?"":service.selectedUsbKey();}
+    String bankUsbName(){return service==null?"":service.usbExclusiveLabel();}
     private LocalAudio audio;
     private LibraryScreen libraryScreen;
     private StudioScreen studio;

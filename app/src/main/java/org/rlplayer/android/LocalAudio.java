@@ -308,8 +308,19 @@ final class LocalAudio {
                 }
             }
             File pcm = decoded == null ? input : decoded;
-            PcmSource originalPcm = dsd ? sourcePcm(Uri.fromFile(pcm)) : null;
-            if (needsDsdPcmPreparation(originalPcm)) {
+            PcmSource originalPcm = readPcmFile(pcm);
+            int clock=OutputPolicy.target(effects,originalPcm.rate);
+            if(clock<0)throw new IOException("目标采样率不可用");
+            if(!dsd&&clock>0){
+                if(clock!=originalPcm.rate || originalPcm.channels>2){
+                    try(var in=ParcelFileDescriptor.open(pcm,ParcelFileDescriptor.MODE_READ_ONLY)){
+                        normalized=prepareClock(in,originalPcm,clock,flacBits>0||dsdSource!=null);
+                    }
+                    pcm=normalized;
+                }
+                rate=0;
+            }
+            if (dsd && needsDsdPcmPreparation(originalPcm)) {
                 try (ParcelFileDescriptor in = ParcelFileDescriptor.open(pcm, ParcelFileDescriptor.MODE_READ_ONLY)) {
                     normalized = prepareDsdPcm(in, originalPcm, flacBits > 0);
                 }
@@ -873,7 +884,7 @@ final class LocalAudio {
                 format = sourcePcm(uri);
                 magic = sourceMagic(uri);
             }
-            boolean directFlac = magic == 0x664c6143 && dsdMultiple == 0 && format != null && format.frames > 0
+            boolean directFlac = magic == 0x664c6143 && !effects.has("clockRate") && dsdMultiple == 0 && format != null && format.frames > 0
                     && (format.bits == 16 || format.bits == 24) && format.channels > 0 && format.channels <= 2;
             if (format != null && format.frames > 0 && (magic == 0x52494646 || directFlac)) pfd = seekable(uri);
             directFlac &= pfd != null;
@@ -937,6 +948,17 @@ final class LocalAudio {
                 pfd = ParcelFileDescriptor.open(normalized, ParcelFileDescriptor.MODE_READ_ONLY);
                 format = readPcmFile(normalized);
             }
+            int clock=OutputPolicy.target(effects,format.rate);
+            if(clock<0)throw new IOException("本组的目标采样率不可用");
+            if(!dsdMode && (clock!=0&&clock!=format.rate ||
+                    format.channels>2 && (target!=0 || format.floating || OutputPolicy.stereo(playbackContext,effects,format.channels,chooseFormat!=null)))){
+                if(pcDsd!=null)throw new IOException("电脑直送 DSD 请先选同族输出或缓存原曲");
+                normalized=prepareClock(pfd,format,clock,flacBits>0||dsdSource!=null);
+                pfd.close();
+                pfd=ParcelFileDescriptor.open(normalized,ParcelFileDescriptor.MODE_READ_ONLY);
+                format=readPcmFile(normalized);
+            }
+            if(!dsdMode&&clock>0)target=0;
             int engine = target == 0 ? format.rate : target;
             if (FloatPlayback.eligible(format.floating, format.channels, format.rate, target,
                     chooseFormat != null || dsdMode || conversion != null || dsdSource != null, StudioBank.requiresDsp(effects))
@@ -988,6 +1010,7 @@ final class LocalAudio {
                     dsdSource != null ? dsdSource.getString("sourceFormat") : flacBits != 0 ? "FLAC" : "WAV");
             if (!dsdMode && ZiSanPcmPolicy.hasPcmRequest(sink))
                 stream.usbPcmRequest(ZiSanPcmPolicy.requestedRate(sink), ZiSanPcmPolicy.requestedBits(sink));
+            if(format.channels!=originalChannels)stream.sourceFormat+=" · "+originalChannels+" → "+format.channels+" 声道";
             active = stream;
             if (conversion != null) stream.convertedDsd(conversion);
             if (ring != 0) {
@@ -1175,6 +1198,22 @@ final class LocalAudio {
         if (source == null || source.channels < 1) return false;
         int base = dsdFamilyRate(source.rate);
         return base > 0 && (base != source.rate || source.channels > 2);
+    }
+
+    private File prepareClock(ParcelFileDescriptor input,PcmSource format,int target,boolean canonical)throws Exception{
+        int rate=target==0?format.rate:target;
+        checkCapacity(format.frames,format.rate,rate,Math.min(2,format.channels),32,0);
+        File file=File.createTempFile("target-", ".wav",cacheDir);
+        boolean ok=false;
+        try(var out=ParcelFileDescriptor.open(file,ParcelFileDescriptor.MODE_READ_WRITE)){
+            NativeDsp.prepareClockPcm(input.getFd(),out.getFd(),rate,canonical);
+            PcmSource actual=readPcmFile(file);
+            if(actual.rate!=rate||actual.channels!=Math.min(2,format.channels)
+                    ||actual.frames!=(format.frames*rate+format.rate/2)/format.rate)
+                throw new IOException("转换结果与目标规格不符");
+            ok=true;
+            return file;
+        }finally{if(!ok)file.delete();}
     }
 
     private File prepareDsdPcm(ParcelFileDescriptor input, PcmSource source, boolean flacLayout) throws Exception {

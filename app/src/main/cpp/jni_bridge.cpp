@@ -544,6 +544,19 @@ Java_org_rlplayer_android_NativeDsp_downmixStereoPcm(JNIEnv* env, jclass, jint i
     }
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_org_rlplayer_android_NativeDsp_prepareClockPcm(JNIEnv* env, jclass, jint input, jint output, jint rate, jboolean flacLayout) {
+    try {
+        const rlplayer::android::ThreadCancellation cancellation(env);
+        rlplayer::android::prepare_clock_pcm(input, output, rate, flacLayout == JNI_TRUE,
+                                             [&] { return cancellation.interrupted(); });
+    } catch (const rlplayer::android::RenderInterrupted& error) {
+        rlplayer::android::throw_java_io(env, error.what(), true);
+    } catch (const std::exception& error) {
+        rlplayer::android::throw_java_io(env, error.what());
+    }
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_org_rlplayer_android_NativeDsp_openClProbe(JNIEnv* env, jclass) {
     using namespace rlplayer::android;

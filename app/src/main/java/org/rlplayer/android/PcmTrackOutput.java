@@ -57,6 +57,14 @@ final class PcmTrackOutput implements AutoCloseable {
     private volatile long positionMs;
     private volatile long monitorFrame;
     private CueTimeline cueTimeline;
+    private OutputPolicy policy = new OutputPolicy(new org.json.JSONObject());
+    private android.media.AudioDeviceInfo preferred;
+    private int bufferFrames;
+    void configure(org.json.JSONObject options, android.media.AudioDeviceInfo output){
+        preferred=output;
+        policy=new OutputPolicy(options);
+    }
+    int bufferFrames(){return bufferFrames;}
     private volatile RoutedAudioDevice route = RoutedAudioDevice.UNKNOWN;
     private volatile AudioTrack activeSink;
     private volatile long writtenFrames, presentedFrames;
@@ -265,12 +273,15 @@ final class PcmTrackOutput implements AutoCloseable {
                 }
                 return;
             }
-            Sink configured = open(wave, attributes);
+            Sink configured = open(wave, attributes, policy.buffer);
             sink = configured.track;
             activeSink = sink;
+            if(preferred!=null && !sink.setPreferredDevice(preferred))throw new IOException("系统拒绝所绑定的输出");
+            bufferFrames=sink.getBufferSizeInFrames();
             if (closed) return;
             long duration = growing == null ? wave.durationMs() : growing.fullDurationMs();
-            listener.ready(duration, configured.label);
+            listener.ready(duration, configured.label+(policy.buffer==0?"":" · 缓冲 "+(1000L*bufferFrames/wave.rate)+" ms")
+                    +(policy.trim?" · 已微调声道":""));
             pump(stream, wave, configured);
         } catch (Exception failure) {
             if (!closed) {
@@ -319,16 +330,19 @@ final class PcmTrackOutput implements AutoCloseable {
     }
 
     private static Sink open(Wave wave, AudioAttributes attributes) throws IOException {
+        return open(wave,attributes,0);
+    }
+    private static Sink open(Wave wave, AudioAttributes attributes, int ms) throws IOException {
         int channels = channelMask(wave.channels);
         if (wave.floating) {
             try {
-                return new Sink(build(wave, channels, AudioFormat.ENCODING_PCM_FLOAT, 4, attributes),
+                return new Sink(build(wave, channels, AudioFormat.ENCODING_PCM_FLOAT, 4, attributes, ms),
                         4, false, "32-bit 浮点 PCM");
             } catch (IllegalArgumentException | IllegalStateException unsupported) {
                 for (int bits : new int[]{32, 24, 16}) {
                     try {
                         Wave fallback = new Wave(wave.channels, wave.rate, bits, wave.channels * (bits / 8), 0, wave.frames);
-                        Sink integer = open(fallback, attributes);
+                        Sink integer = open(fallback, attributes, ms);
                         if (!integer.float24)
                             return new Sink(integer.track, integer.sampleBytes, false, bits + "-bit 整数 PCM（浮点输出回退）");
                         integer.track.release();
@@ -341,34 +355,37 @@ final class PcmTrackOutput implements AutoCloseable {
         }
         RuntimeException error = null;
         if (wave.bits == 16) {
-            return new Sink(build(wave, channels, AudioFormat.ENCODING_PCM_16BIT, 2, attributes), 2, false, "16-bit 整数 PCM");
+            return new Sink(build(wave, channels, AudioFormat.ENCODING_PCM_16BIT, 2, attributes, ms), 2, false, "16-bit 整数 PCM");
         }
         if (Build.VERSION.SDK_INT >= 31) {
             try {
                 if (wave.bits == 24) {
-                    return new Sink(build(wave, channels, AudioFormat.ENCODING_PCM_24BIT_PACKED, 3, attributes), 3, false, "24-bit 整数 PCM");
+                    return new Sink(build(wave, channels, AudioFormat.ENCODING_PCM_24BIT_PACKED, 3, attributes, ms), 3, false, "24-bit 整数 PCM");
                 }
                 if (wave.bits == 32) {
-                    return new Sink(build(wave, channels, AudioFormat.ENCODING_PCM_32BIT, 4, attributes), 4, false, "32-bit 整数 PCM");
+                    return new Sink(build(wave, channels, AudioFormat.ENCODING_PCM_32BIT, 4, attributes, ms), 4, false, "32-bit 整数 PCM");
                 }
             } catch (IllegalArgumentException | IllegalStateException unsupported) {
                 error = unsupported;
             }
         }
         if (wave.bits == 24) {
-            return new Sink(build(wave, channels, AudioFormat.ENCODING_PCM_FLOAT, 4, attributes), 4, true, "24-bit 样本精确装入 32-bit 浮点 PCM");
+            return new Sink(build(wave, channels, AudioFormat.ENCODING_PCM_FLOAT, 4, attributes, ms), 4, true, "24-bit 样本精确装入 32-bit 浮点 PCM");
         }
         throw new IOException(UiStrings.f("当前 Android 音频输出无法接收 %1$s-bit 整数 PCM", wave.bits), error);
     }
 
     private static AudioTrack build(Wave wave, int channels, int encoding, int sampleBytes, AudioAttributes attributes) {
+        return build(wave,channels,encoding,sampleBytes,attributes,0);
+    }
+    private static AudioTrack build(Wave wave,int channels,int encoding,int sampleBytes,AudioAttributes attributes,int ms){
         int minimum = AudioTrack.getMinBufferSize(wave.rate, channels, encoding);
         if (minimum <= 0) throw new IllegalArgumentException(UiStrings.f("当前系统音频输出不接受 %1$s Hz / %2$s 声道", wave.rate, wave.channels));
         int block = sampleBytes * wave.channels * BLOCK_FRAMES;
         AudioFormat format = new AudioFormat.Builder().setEncoding(encoding).setSampleRate(wave.rate)
                 .setChannelMask(channels).build();
         AudioTrack track = new AudioTrack.Builder().setAudioAttributes(attributes).setAudioFormat(format)
-                .setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(Math.max(minimum, block * 2)).build();
+                .setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(Math.max(minimum,ms==0?block*2:(int)((long)wave.rate*ms/1000*sampleBytes*wave.channels))).build();
         if (track.getState() != AudioTrack.STATE_INITIALIZED || track.getSampleRate() != wave.rate
                 || (wave.floating && track.getAudioFormat() != encoding)) {
             track.release();
@@ -498,7 +515,10 @@ final class PcmTrackOutput implements AutoCloseable {
                                 file.seek(growing.dsdFileOffset(read));
                                 file.readFully(input, 0, bytes);
                             }
-                            if (rawRate == 0) prepareUsbPayload(input, bytes, wave.channels, wave.bits, blockGain);
+                            if (rawRate == 0) {
+                                policy.apply(input,frames,wave,read);
+                                prepareUsbPayload(input,bytes,wave.channels,wave.bits,blockGain);
+                            }
                         } else {
                             raw.seek(read);
                             if (raw.read(data, 0, bytes) != bytes) throw new IOException(UiStrings.t("DSF 音频提前结束"));
@@ -510,7 +530,7 @@ final class PcmTrackOutput implements AutoCloseable {
                         } else {
                             session.write(input, 0, bytes);
                         }
-                        if (rawRate == 0 && blockGain != 1f) usbModifiedPcmFrames += frames;
+                        if (rawRate == 0 && (blockGain != 1f || policy.trim || policy.fade!=0)) usbModifiedPcmFrames += frames;
                         read += frames;
                         updateUsbStats(session, sentBefore, completedBefore, origin + segment, wave.rate, usbProgress, false);
                     }
@@ -682,7 +702,19 @@ final class PcmTrackOutput implements AutoCloseable {
                 }
                 buffering(false);
                 if (closed) return;
+                if(preferred!=null)track.setVolume(0);
                 track.play();
+                if(preferred!=null){
+                    long until=android.os.SystemClock.elapsedRealtime()+1000;
+                    while(!closed && android.os.SystemClock.elapsedRealtime()<until){
+                        var current=track.getRoutedDevice();
+                        if(current!=null&&current.getId()==preferred.getId())break;
+                        waitForControl(10);
+                    }
+                    if(closed)return;
+                    checkRoute(track);
+                    if(!PlaybackService.silentTest())track.setVolume(1);
+                }
                 started = true;
             }
             RoutedAudioDevice updatedRoute = RoutedAudioDevice.update(route, track.getRoutedDevice());
@@ -737,7 +769,8 @@ final class PcmTrackOutput implements AutoCloseable {
                 }
                 int count = frames * wave.frameBytes;
                 stream.readFully(chunk, 0, count);
-                long fadeOut = fadeOutFrames, fadeIn = fadeInFrames;
+                policy.apply(chunk,frames,wave,segment+read);
+                long fadeOut = policy.fade>0?0:fadeOutFrames, fadeIn = policy.fade>0?0:fadeInFrames;
                 boolean faded = (fadeOut > 0 || fadeIn > 0) && AdaptiveBoundary.apply(chunk, frames, wave.channels,
                         wave.bits / 8, segment + read, wave.frames, fadeIn, fadeOut);
                 fadeInInBuffer = faded && fadeIn > 0 && segment + read < fadeIn;
@@ -782,6 +815,7 @@ final class PcmTrackOutput implements AutoCloseable {
                 continue;
             }
             if (closed) return;
+            checkRoute(track);
             int bytes = buffer.hasRemaining() ? track.write(buffer, buffer.remaining(), AudioTrack.WRITE_NON_BLOCKING) : 0;
             if (bytes < 0) throw new IOException(UiStrings.f("Android 音频写入失败（%1$s）", bytes));
             if (bytes > 0) {
@@ -791,6 +825,17 @@ final class PcmTrackOutput implements AutoCloseable {
             writtenFrames += (submittedBytes + bytes) / sinkFrameBytes - submittedBytes / sinkFrameBytes;
             submittedBytes += bytes;
             if (bytes == 0) waitForControl(8);
+        }
+    }
+
+    private void checkRoute(AudioTrack track)throws IOException{
+        if(preferred==null)return;
+        var active=track.getRoutedDevice();
+        if(active==null||active.getId()!=preferred.getId()){
+            track.setVolume(0);
+            track.pause();
+            track.flush();
+            throw new IOException("所绑定的输出设备已离开，播放已停止");
         }
     }
 
