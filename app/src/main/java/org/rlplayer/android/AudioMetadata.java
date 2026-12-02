@@ -79,6 +79,18 @@ final class AudioMetadata {
     String artwork = "";
 
     static AudioMetadata read(Context context, Uri uri, String name, String mime, File artwork) {
+        if (NetworkMusicSource.owns(context,uri)) try {
+            var place=NetworkMusicSource.location(uri);
+            var account=NetworkMusicSource.read(context,place.id()).connection();
+            if (account.musicServer() && !place.path().isEmpty()) {
+                String leaf=place.path().get(place.path().size()-1);
+                AudioMetadata tagged=ServerMusicTransport.metadata(account,leaf,mime);
+                if (tagged!=null && !dsdName(leaf,mime) && tagged.sampleRate>0 && tagged.duration>0) {
+                    tagged.wavMetadataRead=true;
+                    return tagged;
+                }
+            }
+        } catch (java.io.IOException | IllegalArgumentException invalid) { /* ordinary file reader below */ }
         AudioMetadata result = new AudioMetadata();
         result.title = name;
         result.mime = mime;

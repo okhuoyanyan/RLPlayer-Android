@@ -29,7 +29,7 @@ final class WavLibraryUpgradeChecks {
     static String run(Instrumentation test) throws Exception {
         Context target = test.getTargetContext();
         try (InputStream request = new ParcelFileDescriptor.AutoCloseInputStream(test.getUiAutomation().executeShellCommand(
-                "am start -n org.rlplayer.android.dev.test/org.rlplayer.android.FixtureGrantActivity"))) {
+                "am start -n " + BuildConfig.APPLICATION_ID + ".test/org.rlplayer.android.FixtureGrantActivity"))) {
             while (request.read() != -1) { /* Wait for the fixture provider activity. */ }
         }
         Uri tagged = document(FixtureDocuments.TAGGED_WAV);

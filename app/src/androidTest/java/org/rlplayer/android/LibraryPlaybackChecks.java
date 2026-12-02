@@ -35,7 +35,7 @@ final class LibraryPlaybackChecks {
     static String run(Instrumentation test) throws Exception {
         Context target = test.getTargetContext();
         try (InputStream request = new ParcelFileDescriptor.AutoCloseInputStream(test.getUiAutomation().executeShellCommand(
-                "am start -n org.rlplayer.android.dev.test/org.rlplayer.android.FixtureGrantActivity"))) {
+                "am start -n " + BuildConfig.APPLICATION_ID + ".test/org.rlplayer.android.FixtureGrantActivity"))) {
             while (request.read() != -1) { /* Wait for the private fixture owner to be dispatched. */ }
         }
         waitFor(() -> target.checkUriPermission(FixtureDocuments.tree(), android.os.Process.myPid(),

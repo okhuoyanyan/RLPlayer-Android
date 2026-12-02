@@ -31,6 +31,9 @@ final class NetworkMusicFolders implements AutoCloseable {
 
     void choose() {
         PlayerSheet sheet = new PlayerSheet(host, UiStrings.t("添加网络目录"));
+        sheet.option(NetworkMusicSource.BAIDU, UiStrings.t("通过 OpenList 在本机授权，不需要电脑"), false, this::baidu);
+        for(String protocol:new String[]{NetworkMusicSource.EMBY,NetworkMusicSource.SUBSONIC})
+            sheet.option(protocol, UiStrings.t("连接音乐服务器，播放原始文件"), false, () -> form(protocol));
         sheet.option(NetworkMusicSource.SMB, UiStrings.t("连接 Windows 或 NAS 的共享文件夹"), false, () -> form(NetworkMusicSource.SMB));
         sheet.option(NetworkMusicSource.WEBDAV, UiStrings.t("使用 HTTP 或 HTTPS 连接文件服务器"), false, () -> form(NetworkMusicSource.WEBDAV));
         present(sheet);
@@ -51,7 +54,8 @@ final class NetworkMusicFolders implements AutoCloseable {
         password.setTransformationMethod(PasswordTransformationMethod.getInstance());
         password.setTag("network-password");
         host.hint(sheet.body, smb ? UiStrings.t("例如 smb://192.168.1.8/音乐，默认端口 445")
-                : UiStrings.t("例如 https://nas.example.com/dav/音乐"));
+                : NetworkMusicSource.WEBDAV.equals(protocol) ? UiStrings.t("例如 https://nas.example.com/dav/音乐")
+                : UiStrings.t("填服务器首页地址。账号需要读取原始文件的权限。建议使用 HTTPS，只有可信局域网 IP 可以使用 HTTP。"));
         TextView status = ui.label("", 13, ui.muted, false);
         sheet.body.addView(status);
         sheet.keepOpenOption(UiStrings.t("连接"), "", false, () -> {
@@ -64,11 +68,64 @@ final class NetworkMusicFolders implements AutoCloseable {
                 return;
             }
             status.setText(UiStrings.t("正在读取网络目录…"));
-            submit(sheet, () -> children(connection, Collections.emptyList()),
-                    folders -> browse(connection, folders), failure -> status.setText(connectionError(failure)));
+            connect(sheet,status,()->connection.musicServer()?ServerMusicTransport.login(connection,MediaHttp.CLIENT):connection);
         });
         present(sheet);
     }
+
+    private record Root(NetworkMusicSource.Connection account,List<NetworkMusicTransport.Entry> items) {}
+
+    private void connect(PlayerSheet sheet,TextView status,Callable<NetworkMusicSource.Connection> login){
+        submit(sheet,()->{
+            var account=login.call();
+            var items=children(account,Collections.emptyList());
+            if(account.musicServer())NetworkMusicSource.rotate(host,account);
+            return new Root(account,items);
+        },root->browse(root.account(),root.items()),failure->status.setText(connectionError(failure)));
+    }
+
+    private void baidu(){
+        PlayerSheet sheet=new PlayerSheet(host,NetworkMusicSource.BAIDU);
+        host.hint(sheet.body,UiStrings.t("在 OpenList 官网选择百度网盘的在线授权，登录百度并核对权限。返回后将刷新令牌或完整 JSON 粘贴在下方。"));
+        sheet.keepOpenOption(UiStrings.t("打开 OpenList 授权页"),"api.oplist.org",false,()->{
+            try{host.startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,
+                    android.net.Uri.parse(BaiduMusicTransport.AUTHORIZE)));}
+            catch(android.content.ActivityNotFoundException unavailable){host.toast(UiStrings.t("请在浏览器打开 api.oplist.org"));}
+        });
+        EditText token=input(sheet,UiStrings.t("刷新令牌或授权结果"),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        token.setTransformationMethod(PasswordTransformationMethod.getInstance());
+        token.setSaveEnabled(false);
+        host.hint(sheet.body,UiStrings.t("授权信息用手机密钥加密保存。续期时将刷新令牌发送给 OpenList，浏览和读取文件直接连接百度。移除所有相关目录后不再保存此账号。"));
+        TextView status=host.ui().label("",13,host.ui().muted,false);sheet.body.addView(status);
+        sheet.keepOpenOption(UiStrings.t("验证授权并选择目录"),"",false,()->{
+            String input=value(token);token.setText("");
+            status.setText(UiStrings.t("正在验证网盘授权…"));
+            connect(sheet,status,()->BaiduMusicTransport.authorize(host,MediaHttp.CLIENT,input));
+        });
+        present(sheet);
+    }
+
+    void offline(MusicLibrary.Track track){
+        PlayerSheet sheet=new PlayerSheet(host,UiStrings.t("离线缓存"));
+        java.io.File current=OfflineMusic.saved(host,track.uri);
+        host.hint(sheet.body,track.title);
+        host.hint(sheet.body,UiStrings.t("已缓存的歌曲优先播放本机副本。刷新缓存可取得最新文件。移除网络目录时会一起移除缓存。"));
+        if(current!=null)sheet.option(UiStrings.t("移除本机缓存"),size(current.length()),false,
+                ()->host.toast(UiStrings.t(OfflineMusic.remove(host,track.uri)?"已移除缓存":"无法移除缓存")));
+        sheet.keepOpenOption(UiStrings.t(current==null?"缓存到本机":"刷新缓存"),"",false,()->{
+            sheet.body.removeAllViews();host.hint(sheet.body,track.title);
+            TextView progress=host.ui().label(UiStrings.t("正在读取…"),14,host.ui().muted,false);
+            sheet.body.addView(progress);
+            sheet.option(UiStrings.t("取消"),"",false,sheet::dismiss);
+            submit(sheet,()->OfflineMusic.fetch(host,track.uri,(n,total)->main.post(()->{
+                if(visible==sheet)progress.setText(size(n)+" / "+size(total));
+            })),n->{sheet.dismiss();host.toast(UiStrings.t("已缓存到本机"));},failure->{
+                progress.setText(connectionError(failure));sheet.option(UiStrings.t("重试"),"",false,()->offline(track));
+            });
+        });
+        present(sheet);
+    }
+    private String size(long bytes){return android.text.format.Formatter.formatShortFileSize(host,bytes);}
 
     private EditText input(PlayerSheet sheet, String label, int type) {
         PlayerUi ui = host.ui();
@@ -114,6 +171,8 @@ final class NetworkMusicFolders implements AutoCloseable {
             sheet.body.removeAllViews();
             status.setText("");
             location(path);
+            if(NetworkMusicSource.BAIDU.equals(connection.protocol()))
+                host.hint(sheet.body,UiStrings.t("默认快速入库，只读目录名和文件名。可在已添加的目录中开启完整扫描，读取标签与封面。建议先选一张专辑。"));
             if (!path.isEmpty())
                 sheet.keepOpenOption(UiStrings.t("上一级"), "", false, () -> open(path.subList(0, path.size() - 1)));
             boolean serverRoot = NetworkMusicSource.SMB.equals(connection.protocol()) && path.isEmpty()
@@ -130,7 +189,7 @@ final class NetworkMusicFolders implements AutoCloseable {
             }
             for (int index = 0; index < Math.min(limit, folders.size()); index++) {
                 NetworkMusicTransport.Entry entry = folders.get(index);
-                sheet.keepOpenOption(entry.name(), "", false, () -> {
+                sheet.keepOpenOption(connection.display(entry.name()), "", false, () -> {
                     List<String> next = new ArrayList<>(path);
                     next.add(entry.name());
                     open(next);
@@ -154,7 +213,8 @@ final class NetworkMusicFolders implements AutoCloseable {
         }
 
         private void location(List<String> path) {
-            host.hint(sheet.body, connection.endpoint().getHost() + connection.endpoint().getPath() + String.join("/", path));
+            List<String> names=new ArrayList<>(); for(String name:path)names.add(connection.display(name));
+            host.hint(sheet.body, connection.endpoint().getHost() + connection.endpoint().getPath() + String.join("/", names));
             sheet.body.addView(status);
         }
 
@@ -164,14 +224,14 @@ final class NetworkMusicFolders implements AutoCloseable {
         }
     }
 
-    private static List<NetworkMusicTransport.Entry> children(NetworkMusicSource.Connection connection, List<String> path)
+    private List<NetworkMusicTransport.Entry> children(NetworkMusicSource.Connection connection, List<String> path)
             throws java.io.IOException {
-        try (NetworkMusicTransport transport = connection.connect()) {
+        try (NetworkMusicTransport transport = connection.connect(host)) {
             List<NetworkMusicTransport.Entry> folders = new ArrayList<>();
             for (NetworkMusicTransport.Entry entry : transport.list(path)) {
                 if (entry.directory() && NetworkMusicSource.validName(entry.name())) folders.add(entry);
             }
-            folders.sort(Comparator.comparing(NetworkMusicTransport.Entry::name, String.CASE_INSENSITIVE_ORDER)
+            folders.sort(Comparator.comparing((NetworkMusicTransport.Entry e)->connection.display(e.name()), String.CASE_INSENSITIVE_ORDER)
                     .thenComparing(NetworkMusicTransport.Entry::name));
             return folders;
         }
@@ -195,12 +255,23 @@ final class NetworkMusicFolders implements AutoCloseable {
 
     private void actions(NetworkMusicSource.Saved source) {
         PlayerSheet sheet = new PlayerSheet(host, source.label());
+        if(NetworkMusicSource.BAIDU.equals(source.connection().protocol())){
+            boolean full=NetworkMusicSource.fullScan(host,source.id());
+            sheet.option(UiStrings.t(full?"切回快速扫描":"开启完整扫描"),
+                    UiStrings.t("完整扫描会为每首歌读取标签和封面，建议在 Wi-Fi 下使用"),false,()->{
+                host.getSharedPreferences("cloud-options",0).edit().putBoolean(source.id(),!full).apply();
+                host.library().scanNetworkDirectory(source.id());host.navigate(MainActivity.LIBRARY);
+            });
+            sheet.option(UiStrings.t("重新授权百度网盘"),"",false,this::baidu);
+        }
+        else if(source.connection().musicServer())
+            sheet.option(UiStrings.t("重新登录音乐服务器"),"",false,()->form(source.connection().protocol()));
         sheet.option(UiStrings.t("重新扫描此网络目录"), source.server(), false, () -> {
             host.library().scanNetworkDirectory(source.id());
             host.navigate(MainActivity.LIBRARY);
         });
         sheet.option(UiStrings.t("移除此网络目录"), "", false, () -> host.confirm(
-                UiStrings.t("移除此网络目录"), UiStrings.t("这只会移除曲库中的记录，不影响服务器文件。"), () ->
+                UiStrings.t("移除此网络目录"), UiStrings.t("将移除这个目录的曲库记录、登录信息和离线缓存，不影响服务器文件。"), () ->
                         host.library().removeNetworkDirectory(source.id(), removed -> {
                             if (host.closed()) return;
                             if (removed) saved();

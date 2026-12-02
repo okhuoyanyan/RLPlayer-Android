@@ -10,7 +10,7 @@ public final class FixtureGrantActivity extends Activity {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         int flags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION;
-        String target = "org.rlplayer.android.dev";
+        String target = BuildConfig.APPLICATION_ID;
         if (getIntent().getBooleanExtra("cast_original_only", false)) {
             for (String id : FixtureDocuments.CAST_ORIGINAL_IDS) {
                 grantUriPermission(target, DocumentsContract.buildDocumentUri(FixtureDocuments.AUTHORITY, id),

@@ -17,7 +17,7 @@ import java.io.IOException;
 import java.io.InputStream;
 
 public final class FixtureDocuments extends DocumentsProvider {
-    static final String AUTHORITY = "org.rlplayer.android.dev.test.fixtures";
+    static final String AUTHORITY = BuildConfig.APPLICATION_ID + ".test.fixtures";
     static final String FIRST = "kernel-silent.mp3";
     static final String SECOND = "kernel-silent.m4a";
     static final String CAST_WAV = "cast-format-original.wav";

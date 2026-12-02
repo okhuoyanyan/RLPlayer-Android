@@ -454,7 +454,7 @@ final class LibraryScreen {
                 () -> activity.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),
                         MainActivity.DIRECTORY));
-        sheet.option(UiStrings.t("添加网络目录"), "", false, network::choose);
+        sheet.option(UiStrings.t("添加网络目录"), UiStrings.t("百度网盘、Emby、Navidrome、SMB 和 WebDAV"), false, network::choose);
         sheet.option(UiStrings.t("已添加的网络目录"), "", false, network::saved);
         sheet.option(UiStrings.t("重新扫描曲库"), "", false, () -> { library().rescan(); activity.navigate(MainActivity.LIBRARY); });
         if (library().scanState().running) sheet.option(UiStrings.t("取消当前扫描"), "", false, () -> library().cancelScan());
@@ -503,6 +503,10 @@ final class LibraryScreen {
         String[] options = {favorite ? UiStrings.t("取消收藏") : UiStrings.t("收藏歌曲"), UiStrings.t("加入歌单"),
                 UiStrings.t("更换本曲封面"), UiStrings.t("更换歌词"), UiStrings.t("查看专辑"), UiStrings.t("歌词"),
                 UiStrings.t("曲目信息"), UiStrings.t("艺人资料"), UiStrings.t("从本机曲库移除")};
+        if (NetworkMusicSource.owns(activity,track.uri)) {
+            options=java.util.Arrays.copyOf(options,10);
+            options[9]=UiStrings.t("离线缓存");
+        }
         activity.dialog().setTitle(track.title).setItems(options, (dialog, index) -> {
             switch (index) {
                 case 0: library().toggleFavorite(track.id); break;
@@ -518,6 +522,7 @@ final class LibraryScreen {
                 case 5: activity.showLyrics(track); break;
                 case 6: activity.showTrackMetadata(track); break;
                 case 7: activity.showArtist(track.displayArtist()); break;
+                case 9: network.offline(track); break;
                 default: activity.confirm(UiStrings.t("从本机曲库移除"), UiStrings.t("保留设备上的原始文件。"), () -> library().removeTrack(track.id));
             }
         }).show();

@@ -1158,13 +1158,17 @@ public final class MusicLibrary {
             String id = trackId(context, uri);
             SQLiteDatabase db = store.getWritableDatabase();
             String sourceName = name;
+            var cloud = NetworkMusicSource.cloud(context,uri);
+            boolean fast = cloud!=null && !NetworkMusicSource.fullScan(context,cloud.id()) && OfflineMusic.saved(context,uri)==null;
             boolean same = false;
             if (modified > 0 && size >= 0) {
-                try (Cursor row = db.rawQuery("SELECT size,modified,artwork FROM tracks WHERE id=?", new String[]{id})) {
+                try (Cursor row = db.rawQuery("SELECT size,modified,artwork,rate FROM tracks WHERE id=?", new String[]{id})) {
                     if (row.moveToFirst() && size == row.getLong(0) && modified == row.getLong(1)) {
                         String existing = row.getString(2);
                         File artwork = new File(artworkDir, existing);
                         same = existing.isEmpty() ? cover == null : artwork.isFile() && artwork.length() > 0;
+                        if(fast) same=true;
+                        else if(cloud!=null && row.getLong(3)<=0) same=false;
                     }
                 }
             }
@@ -1172,8 +1176,15 @@ public final class MusicLibrary {
                 int extension = name.lastIndexOf('.');
                 if (extension > 0) name = name.substring(0, extension);
                 File picture = new File(artworkDir, id + ".jpg");
-                AudioMetadata metadata = AudioMetadata.read(context, uri, name, mime, picture);
-                if (metadata.artwork.isEmpty() && cover != null) {
+                AudioMetadata metadata;
+                if(fast){
+                    metadata=new AudioMetadata();
+                    metadata.title=name;metadata.mime=mime;
+                    var path=NetworkMusicProvider.path(cloud,NetworkMusicSource.location(uri));
+                    metadata.album=path.size()>1?path.get(path.size()-2):cloud.label();
+                    metadata.wavMetadataRead=true;
+                }else metadata=AudioMetadata.read(context, uri, name, mime, picture);
+                if (!fast && metadata.artwork.isEmpty() && cover != null) {
                     File sidecar = new File(artworkDir, id + "-sidecar.jpg");
                     if (AudioMetadata.sidecarArtwork(context, cover, sidecar)) metadata.artwork = sidecar.getName();
                 }

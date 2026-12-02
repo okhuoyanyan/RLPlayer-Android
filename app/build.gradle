@@ -4,6 +4,7 @@ plugins {
 }
 
 android {
+    buildFeatures { buildConfig = true }
     namespace 'org.rlplayer.android'
     compileSdk 35
     ndkVersion '27.0.12077973'
@@ -12,15 +13,20 @@ android {
         applicationId 'org.rlplayer.android'
         minSdk 26
         targetSdk 35
-        versionCode 50
-        versionName '0.6.6-dev'
+        versionCode 51
+        versionName '0.7.0-dev'
+        manifestPlaceholders = [playerLabel: 'RLPlayer']
         testInstrumentationRunner 'org.rlplayer.android.DeviceChecks'
 
         ndk { abiFilters 'arm64-v8a' }
     }
 
     buildTypes {
-        debug { applicationIdSuffix '.dev' }
+        debug {
+            def sandbox = project.findProperty("rlpSandbox") == "true"
+            applicationIdSuffix sandbox ? '.qa' : '.dev'
+            if (sandbox) manifestPlaceholders = [playerLabel: 'RLPlayer QA']
+        }
     }
 
     compileOptions {

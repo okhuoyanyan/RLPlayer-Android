@@ -53,21 +53,27 @@ public final class NetworkMusicProvider extends ContentProvider {
         try {
             NetworkMusicSource.Saved source = NetworkMusicSource.read(getContext(), place.id());
             if (children) {
-                try (NetworkMusicTransport transport = source.connection().connect()) {
+                try (NetworkMusicTransport transport = source.connection().connect(getContext())) {
                     for (NetworkMusicTransport.Entry entry : transport.list(path(source, place))) {
                         verifyActive(cancellation);
                         if (!NetworkMusicSource.validName(entry.name())) continue;
                         List<String> child = new ArrayList<>(place.path());
                         child.add(entry.name());
-                        row(result, columns, NetworkMusicSource.documentId(place.id(), child), entry);
+                        row(result, columns, NetworkMusicSource.documentId(place.id(), child),
+                                visible(source,entry));
                     }
                 }
             } else if (place.path().isEmpty()) {
                 row(result, columns, place.id(), new NetworkMusicTransport.Entry(source.label(), true, -1, 0));
             } else {
-                try (NetworkMusicTransport transport = source.connection().connect()) {
+                java.io.File offline=OfflineMusic.saved(getContext(),uri);
+                if (offline!=null) {
+                    row(result,columns,NetworkMusicSource.documentId(place.id(),place.path()),
+                            visible(source,new NetworkMusicTransport.Entry(place.path().get(place.path().size()-1),
+                                    false,offline.length(),offline.lastModified())));
+                } else try (NetworkMusicTransport transport = source.connection().connect(getContext())) {
                     row(result, columns, NetworkMusicSource.documentId(place.id(), place.path()),
-                            transport.stat(path(source, place)));
+                            visible(source,transport.stat(path(source, place))));
                 }
             }
             verifyActive(cancellation);
@@ -119,7 +125,9 @@ public final class NetworkMusicProvider extends ContentProvider {
         boolean opened = false;
         try {
             NetworkMusicSource.Saved source = NetworkMusicSource.read(getContext(), place.id());
-            transport = source.connection().connect();
+            java.io.File offline=OfflineMusic.saved(getContext(),uri);
+            if (offline!=null) return ParcelFileDescriptor.open(offline,ParcelFileDescriptor.MODE_READ_ONLY);
+            transport = source.connection().connect(getContext());
             reader = transport.open(path(source, place));
             verifyActive(cancellation);
             if (reader.size() < 0) throw new IOException();
@@ -144,7 +152,12 @@ public final class NetworkMusicProvider extends ContentProvider {
                 new FileCallback(reader, transport), ReadLanes.next());
     }
 
-    private static List<String> path(NetworkMusicSource.Saved source, NetworkMusicSource.Location place) {
+    private static NetworkMusicTransport.Entry visible(NetworkMusicSource.Saved source,NetworkMusicTransport.Entry entry) {
+        return new NetworkMusicTransport.Entry(source.connection().display(entry.name()),entry.directory(),
+                entry.size(),entry.modified());
+    }
+
+    static List<String> path(NetworkMusicSource.Saved source, NetworkMusicSource.Location place) {
         List<String> path = new ArrayList<>(source.path());
         path.addAll(place.path());
         return path;
@@ -172,6 +185,7 @@ public final class NetworkMusicProvider extends ContentProvider {
             case "dsf", "dff" -> "audio/x-" + suffix;
             case "wav", "wave", "rf64" -> "audio/wav";
             case "lrc", "cue" -> "text/plain";
+            case "audio" -> "audio/unknown";
             default -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(suffix);
         };
         return known == null ? "application/octet-stream" : known;

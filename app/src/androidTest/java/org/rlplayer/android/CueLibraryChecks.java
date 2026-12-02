@@ -76,7 +76,7 @@ final class CueLibraryChecks {
     }
 
     private static void grant(Instrumentation test, int revision) throws Exception {
-        String text = "am start -W -n org.rlplayer.android.dev.test/org.rlplayer.android.FixtureGrantActivity"
+        String text = "am start -W -n " + BuildConfig.APPLICATION_ID + ".test/org.rlplayer.android.FixtureGrantActivity"
                 + " --ez cue_only true --ei cue_revision " + revision;
         try (InputStream request = new ParcelFileDescriptor.AutoCloseInputStream(test.getUiAutomation().executeShellCommand(text))) {
             while (request.read() != -1) { /* The fixture owner has finished writing its private revision. */ }

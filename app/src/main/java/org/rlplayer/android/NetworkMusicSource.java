@@ -37,13 +37,29 @@ import javax.crypto.spec.GCMParameterSpec;
 final class NetworkMusicSource {
     static final String SMB = "SMB";
     static final String WEBDAV = "WebDAV";
+    static final String BAIDU = "百度网盘";
+    static final String EMBY = "Emby";
+    static final String SUBSONIC = "Navidrome / Subsonic";
     private static final String KEY = "rlplayer-network-directory-v1";
     private static final String PREFS = "network-music-directories";
     private static final Map<String, Saved> OPEN = new HashMap<>();
 
     record Connection(String protocol, URI endpoint, String domain, String user, String password) {
         NetworkMusicTransport connect() throws IOException {
-            return SMB.equals(protocol) ? new SmbMusicTransport(this) : new WebDavMusicTransport(this);
+            return connect(null);
+        }
+        NetworkMusicTransport connect(Context context) throws IOException {
+            return switch (protocol) {
+                case SMB -> new SmbMusicTransport(this);
+                case WEBDAV -> new WebDavMusicTransport(this);
+                case BAIDU -> new BaiduMusicTransport(context, this, MediaHttp.CLIENT);
+                case EMBY, SUBSONIC -> new ServerMusicTransport(this, MediaHttp.CLIENT);
+                default -> throw invalidAddress();
+            };
+        }
+        boolean musicServer() { return EMBY.equals(protocol) || SUBSONIC.equals(protocol); }
+        String display(String name) {
+            return musicServer() ? ServerMusicTransport.display(name) : name;
         }
 
         @Override public String toString() { return protocol; }
@@ -51,7 +67,8 @@ final class NetworkMusicSource {
 
     record Saved(String id, Connection connection, List<String> path) {
         String label() {
-            if (!path.isEmpty()) return path.get(path.size() - 1);
+            if (!path.isEmpty()) return connection.display(path.get(path.size() - 1));
+            if (BAIDU.equals(connection.protocol()) || connection.musicServer()) return connection.protocol();
             String pathname = connection.endpoint().getPath();
             if (pathname != null && !pathname.equals("/") && !pathname.isEmpty()) {
                 String single = pathname.replaceAll("/+$", "");
@@ -83,7 +100,12 @@ final class NetworkMusicSource {
             }
             String ascii = uri.toASCIIString();
             URI endpoint = URI.create(scheme + ascii.substring(ascii.indexOf(':')) + (ascii.endsWith("/") ? "" : "/"));
-            return new Connection(protocol, endpoint, SMB.equals(protocol) ? domain.trim() : "", user.trim(), password);
+            if (BAIDU.equals(protocol) && !BaiduMusicTransport.ORIGIN.equals(endpoint.toString())) throw invalidAddress();
+            Connection result = new Connection(protocol, endpoint, (SMB.equals(protocol) || EMBY.equals(protocol))
+                    ? domain.trim() : "", user.trim(), password);
+            if (result.musicServer() && scheme.equals("http") && !MediaHttp.local(endpoint.getHost()))
+                throw MediaHttp.fail("公网服务器请使用 HTTPS。局域网可直接填写内网 IP 地址。");
+            return result;
         } catch (IllegalArgumentException | URISyntaxException invalid) {
             throw invalidAddress();
         }
@@ -99,6 +121,18 @@ final class NetworkMusicSource {
     }
 
     static String authority(Context context) { return context.getPackageName() + ".network-music"; }
+
+    static Saved cloud(Context context, Uri uri){
+        if(!owns(context,uri))return null;
+        try {
+            var source=read(context,location(uri).id());
+            return BAIDU.equals(source.connection().protocol())?source:null;
+        }catch(IOException | IllegalArgumentException missing){return null;}
+    }
+
+    static boolean fullScan(Context c,String id){
+        return c.getSharedPreferences("cloud-options",0).getBoolean(id,false);
+    }
 
     static boolean owns(Context context, Uri uri) {
         return uri != null && ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())
@@ -133,6 +167,7 @@ final class NetworkMusicSource {
     }
 
     static synchronized Saved remember(Context context, Connection connection, List<String> path) throws IOException {
+        connection = BaiduMusicTransport.latest(connection);
         if (path.stream().anyMatch(name -> !validName(name))) throw invalidAddress();
         SharedPreferences preferences = preferences(context);
         for (String id : preferences.getAll().keySet()) {
@@ -141,7 +176,8 @@ final class NetworkMusicSource {
             catch (IOException unreadable) { continue; }
             Connection current = candidate.connection();
             if (current.protocol().equals(connection.protocol()) && current.endpoint().equals(connection.endpoint())
-                    && current.domain().equals(connection.domain()) && current.user().equals(connection.user())
+                    && (current.domain().equals(connection.domain()) || connection.musicServer())
+                    && current.user().equals(connection.user())
                     && candidate.path().equals(path)) {
                 Saved updated = new Saved(id, connection, frozen(path));
                 write(preferences, updated);
@@ -198,8 +234,27 @@ final class NetworkMusicSource {
 
     static synchronized boolean forget(Context context, String id) {
         if (!validId(id) || !preferences(context).edit().remove(id).commit()) return false;
-        OPEN.remove(id);
+        Saved removed = OPEN.remove(id);
+        if (removed != null) {
+            BaiduMusicTransport.forget(removed.connection());
+            ServerMusicTransport.forget(removed.connection());
+        }
+        OfflineMusic.forget(context,id);
+        context.getSharedPreferences("cloud-options",0).edit().remove(id).apply();
         return true;
+    }
+
+    static synchronized void rotate(Context context, Connection value) throws IOException {
+        if (context == null) return;
+        SharedPreferences preferences = preferences(context);
+        for (String id : preferences.getAll().keySet()) {
+            Saved source;
+            try { source = read(context,id); } catch (IOException invalid) { continue; }
+            var old = source.connection();
+            if (value.protocol().equals(old.protocol()) && value.endpoint().equals(old.endpoint())
+                    && value.user().equals(old.user()) && !old.equals(value))
+                write(preferences,new Saved(id,value,source.path()));
+        }
     }
 
     private static void write(SharedPreferences preferences, Saved source) throws IOException {

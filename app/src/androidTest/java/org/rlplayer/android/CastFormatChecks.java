@@ -43,7 +43,7 @@ final class CastFormatChecks {
                 && java.net.InetAddress.getByName(url.getHost()).isSiteLocalAddress(), "需要隔离局域网接收器");
         String testReceiver = "RLP Studio（" + url.getAuthority() + "）";
         Uri source = DocumentsContract.buildDocumentUri(FixtureDocuments.AUTHORITY, FixtureDocuments.CAST_WAV);
-        String grant = "am start -n org.rlplayer.android.dev.test/org.rlplayer.android.FixtureGrantActivity";
+        String grant = "am start -n " + BuildConfig.APPLICATION_ID + ".test/org.rlplayer.android.FixtureGrantActivity";
         try (InputStream dispatch = new ParcelFileDescriptor.AutoCloseInputStream(test.getUiAutomation().executeShellCommand(grant))) {
             while (dispatch.read() != -1) { /* The test provider grants the synthetic file. */ }
         }
@@ -113,7 +113,7 @@ final class CastFormatChecks {
 
             Uri source = DocumentsContract.buildDocumentUri(FixtureDocuments.AUTHORITY, FixtureDocuments.CAST_WAV);
             try (InputStream dispatch = new ParcelFileDescriptor.AutoCloseInputStream(test.getUiAutomation().executeShellCommand(
-                    "am start -n org.rlplayer.android.dev.test/org.rlplayer.android.FixtureGrantActivity"))) {
+                    "am start -n " + BuildConfig.APPLICATION_ID + ".test/org.rlplayer.android.FixtureGrantActivity"))) {
                 while (dispatch.read() != -1) { /* Wait for the fixture owner to launch. */ }
             }
             await(test, () -> target.checkUriPermission(source, android.os.Process.myPid(), android.os.Process.myUid(),
@@ -186,7 +186,7 @@ final class CastFormatChecks {
         boolean lan = address != null && !address.trim().isEmpty();
         Object originalSelection = call(session, "selection", new Class<?>[0]);
         try (InputStream grant = new ParcelFileDescriptor.AutoCloseInputStream(test.getUiAutomation().executeShellCommand(
-                "am start -n org.rlplayer.android.dev.test/org.rlplayer.android.FixtureGrantActivity --ez cast_original_only true"))) {
+                "am start -n " + BuildConfig.APPLICATION_ID + ".test/org.rlplayer.android.FixtureGrantActivity --ez cast_original_only true"))) {
             while (grant.read() != -1) { /* Wait for the provider to grant the test URIs. */ }
         }
         String[] ids = FixtureDocuments.CAST_ORIGINAL_IDS;

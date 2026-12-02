@@ -5,7 +5,7 @@
             android:theme="@android:style/Theme.NoDisplay" />
         <provider
             android:name="org.rlplayer.android.FixtureDocuments"
-            android:authorities="org.rlplayer.android.dev.test.fixtures"
+            android:authorities="${applicationId}.fixtures"
             android:exported="true"
             android:grantUriPermissions="true"
             android:permission="android.permission.MANAGE_DOCUMENTS">

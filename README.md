@@ -1,12 +1,16 @@
 # RLPlayer Android
 
-面向 Android 8.0 及以上的 64 位 ARM 手机、掌机和电视。这个开发快照的版本号是 0.6.6-dev（50），包含新的输出菜单和横屏界面。它还没有完成正式版验收。
+面向 Android 8.0 及以上的 64 位 ARM 手机、掌机和电视。开发版本号见 [app/build.gradle](app/build.gradle)。公开发布前需要单独完成签名与设备验收。
 
 ## 可以做什么
 
 本地播放、CUE 分轨、同步歌词、PCM 和 DSD 升频、耳机均衡、USB 独占输出，以及 SMB、WebDAV 和 UPnP。USB 和 GPU 功能取决于设备。
 
-手机可通过 RLNet 浏览已配对的 Windows 曲库，控制电脑播放或把歌曲送到手机播放。网盘账号目前由 Windows 端管理，手机不能独立登录网盘。已验收的联调组合是 Android 0.6.5（49）与 Windows 3.6.12。Windows 公开版的协议能力可能不同。
+手机可通过 RLNet 浏览已配对的 Windows 曲库，控制电脑播放或把歌曲送到手机播放。已验收的联调组合是 Android 0.6.5（49）与 Windows 3.6.12。Windows 公开版的协议能力可能不同。
+
+“设置 → 管理本机音乐库 → 添加网络目录”提供百度网盘、Emby 和 Navidrome / Subsonic 直连。百度使用 [OpenList 在线授权](https://doc.oplist.org/guide/drivers/baidu)，凭据由 Android Keystore 加密，文件从百度取得。音乐服务器需允许原始文件下载和分段读取。曲目菜单可选择离线缓存。移除目录会移除该目录的缓存和登录信息。
+
+隔离测试在构建时传入 `-PrlpSandbox=true`，应用显示 QA 标识。测试账号与静音样本见 [本地联调工具](tests/network_accounts.py)。模拟服务测试不能证明真实账号、服务器和网络均可用。
 
 ## 在 Windows 上编译
 

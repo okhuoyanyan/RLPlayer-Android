@@ -234,7 +234,7 @@ final class StudioCastUiChecks {
     }
 
     private static Uri originalWav(Instrumentation test, Context context) throws Exception {
-        String grant = "am start -n org.rlplayer.android.dev.test/org.rlplayer.android.FixtureGrantActivity";
+        String grant = "am start -n " + BuildConfig.APPLICATION_ID + ".test/org.rlplayer.android.FixtureGrantActivity";
         try (java.io.InputStream dispatch = new android.os.ParcelFileDescriptor.AutoCloseInputStream(
                 test.getUiAutomation().executeShellCommand(grant))) {
             while (dispatch.read() != -1) { /* Wait for the fixture provider to grant this file. */ }

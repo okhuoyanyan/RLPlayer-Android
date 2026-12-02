@@ -320,7 +320,7 @@ final class LyricsPortraitChecks {
         boolean already = app.getContentResolver().getPersistedUriPermissions().stream()
                 .anyMatch(permission -> tree.equals(permission.getUri()) && permission.isReadPermission());
         try (InputStream launch = new ParcelFileDescriptor.AutoCloseInputStream(test.getUiAutomation().executeShellCommand(
-                "am start -n org.rlplayer.android.dev.test/org.rlplayer.android.FixtureGrantActivity --ez lyrics_only true"))) {
+                "am start -n " + BuildConfig.APPLICATION_ID + ".test/org.rlplayer.android.FixtureGrantActivity --ez lyrics_only true"))) {
             while (launch.read() != -1) { /* Wait for the fixture provider grant. */ }
         }
         int grant = Intent.FLAG_GRANT_READ_URI_PERMISSION;

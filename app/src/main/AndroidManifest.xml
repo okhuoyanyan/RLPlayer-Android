@@ -15,7 +15,7 @@
         android:name=".RlPlayerApplication"
         android:icon="@mipmap/ic_launcher"
         android:banner="@drawable/tv_banner"
-        android:label="RLPlayer"
+        android:label="${playerLabel}"
         android:localeConfig="@xml/app_locales"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar"

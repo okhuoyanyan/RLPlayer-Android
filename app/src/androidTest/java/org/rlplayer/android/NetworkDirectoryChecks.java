@@ -145,7 +145,7 @@ final class NetworkDirectoryChecks {
         return null;
     }
 
-    private static boolean playerPosition(Instrumentation test, PlaybackService player, String id, long minimum) {
+    static boolean playerPosition(Instrumentation test, PlaybackService player, String id, long minimum) {
         AtomicReference<Boolean> playing = new AtomicReference<>();
         test.runOnMainSync(() -> {
             PlaybackService.State state = player.state();
@@ -186,7 +186,7 @@ final class NetworkDirectoryChecks {
         return value;
     }
 
-    private static void await(BooleanSupplier condition, String detail) {
+    static void await(BooleanSupplier condition, String detail) {
         long until = SystemClock.elapsedRealtime() + 35_000;
         while (SystemClock.elapsedRealtime() < until) {
             if (condition.getAsBoolean()) return;

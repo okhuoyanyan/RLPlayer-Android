@@ -153,7 +153,7 @@ final class CoverSidecarScanChecks {
     }
 
     private static void grant(Instrumentation test, boolean images, boolean cleanup) throws Exception {
-        String command = "am start -W -n org.rlplayer.android.dev.test/org.rlplayer.android.FixtureGrantActivity"
+        String command = "am start -W -n " + BuildConfig.APPLICATION_ID + ".test/org.rlplayer.android.FixtureGrantActivity"
                 + " --ez cover_sidecar_only true --ez cover_sidecar_images " + images + " --ez cover_sidecar_cleanup " + cleanup;
         try (InputStream output = new ParcelFileDescriptor.AutoCloseInputStream(test.getUiAutomation().executeShellCommand(command))) {
             output.readAllBytes();
