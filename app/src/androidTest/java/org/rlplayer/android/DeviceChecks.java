@@ -104,6 +104,10 @@ public final class DeviceChecks extends Instrumentation {
                 outcome.putString("stream", "\nPASS: " + RemoteLinkedPlaybackChecks.run(this, arguments) + "\n");
                 finish(Activity.RESULT_OK, outcome); return;
             }
+            if (arguments != null && arguments.containsKey("tuning")) {
+                outcome.putString("stream","\n"+TuningChecks.run(getTargetContext())+"\n");
+                finish(Activity.RESULT_OK,outcome);return;
+            }
             if (arguments != null && arguments.containsKey("personalize")) {
                 outcome.putString("stream","\n"+PersonalizationChecks.run(this,arguments.getString("personalize"))+"\n");
                 finish(Activity.RESULT_OK,outcome);return;

@@ -90,6 +90,7 @@ final class NativeDsp {
             int twoStage, double headphonePreampDb, double peqPreampBoostDb, String sdmModulator, String sdmDither,
             long startPositionMs, boolean streamingFlac, int rawRingFrames, long rawStartFrame,
             java.util.function.LongConsumer beforeWrite, long sourceFirst, long sourceEnd, String sdmExecution,
-            boolean streamingDsd)
+            boolean streamingDsd, double[] tuning, int irFd)
             throws IOException;
+    static native String inspectHeadphoneIr(int fd) throws IOException;
 }

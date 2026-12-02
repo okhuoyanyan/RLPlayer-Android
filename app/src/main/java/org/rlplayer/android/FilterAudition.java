@@ -186,7 +186,7 @@ final class FilterAudition {
     static Pair render(Context context, MusicLibrary.Track track, long position, int factor, String a,
                        String b, JSONObject effects) throws Exception {
         File cache = context.getCacheDir();
-        LocalAudio audio = new LocalAudio(context.getContentResolver(), cache);
+        LocalAudio audio = new LocalAudio(context, cache);
         LocalAudio.PcmSource format = audio.sourcePcm(track.uri);
         if (format == null || format.floating || format.channels > 2 || track.sourceDsdRate > 0)
             throw new IOException(UiStrings.t("试听支持可定位的单/双声道整数 WAV 或 FLAC"));

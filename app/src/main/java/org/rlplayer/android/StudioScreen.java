@@ -40,8 +40,8 @@ final class StudioScreen {
     private final Map<Uri, LocalAudio.PcmSource> probes = new HashMap<>();
     private final java.util.Set<Uri> pendingProbes = new java.util.HashSet<>();
     private static final String[] BANKS = {"A", "B", "C", "D"};
-    private static final String[] CROSS_CODES = {"off","light","standard"};
-    private static final String[] CROSS_NAMES = {"关闭","轻度","标准"};
+    private static final String[] CROSS_CODES = {"off","light","standard","custom"};
+    private static final String[] CROSS_NAMES = {"关闭","轻度","标准","自定义"};
 
     StudioScreen(MainActivity activity) { this.activity = activity; }
     void close() {
@@ -592,6 +592,12 @@ final class StudioScreen {
                     () -> bits(c, track));
             sheet.option(UiStrings.t("音量与余量"), volumeSummary(c), false, () -> volume(c));
             sheet.option(UiStrings.t("耳机交叉馈送"), crossName(c), false, () -> crossfeed(c));
+            sheet.option("耳机脉冲响应", HeadphoneIr.summary(c.effects.optJSONObject("headphoneIr")), false, () -> chooseIr(c));
+            toggle(sheet, c, "loudness", "低音量等响度补偿",
+                    "按本组音量补偿，0 dB 无提升。降至 −30 dB 时低音提升 6 dB、高音提升 3 dB。系统音量不参与计算。");
+            toggle(sheet, c, "isp", "插值峰值保护",
+                    "试听先检查开头 10 秒，离线导出检查全曲。发现超峰最多衰减 3 dB，无法保证后续处理不削波。");
+            sheet.option("老录音降噪", cleanupLabel(c), false, () -> cleanup(c));
             sheet.option(UiStrings.t("响度一致（ReplayGain）"), replayGainLabel(ReplayGain.mode(c.effects)), false,
                     () -> chooseReplayGain(c));
             if (c.multiplier > 1) {
@@ -924,9 +930,94 @@ final class StudioScreen {
         int active = Math.max(0, Arrays.asList(CROSS_CODES).indexOf(config.effects.optString("crossfeed", "off")));
         activity.dialog().setTitle(UiStrings.t("耳机交叉馈送 · 双声道"))
                 .setSingleChoiceItems(UiStrings.labels(CROSS_NAMES), active, (dialog, index) -> {
+                    if (index == 3) { dialog.dismiss(); editTuning(config, true); return; }
                     JSONObject copy = copy(config); put(copy, "crossfeed", CROSS_CODES[index]);
                     dialog.dismiss(); activity.saveBank(config.withPcm(config.multiplier, config.preset, copy));
                 }).setNegativeButton(UiStrings.t("取消"), null).show();
+    }
+
+    private void toggle(PlayerSheet sheet, StudioBank c, String key, String title, String note) {
+        boolean on = c.effects.optBoolean(key);
+        sheet.option(title, on ? "开启" : "关闭", false,
+                () -> activity.dialog().setTitle(title).setMessage(note).setNegativeButton("取消", null)
+                        .setPositiveButton(on ? "关闭" : "开启", (d, i) -> {
+                            JSONObject e = copy(c);
+                            if (on) e.remove(key); else put(e, key, true);
+                            activity.saveBank(c.withPcm(c.multiplier, c.preset, e));
+                        }).show());
+    }
+
+    private static String cleanupLabel(StudioBank c) {
+        int mode = c.effects.optInt("cleanup");
+        return mode == 1 ? "自动 · 最多 1 dB" : mode == 2 ? "手动 · 最多 " + c.effects.optDouble("noiseMax", 6) + " dB" : "关闭";
+    }
+
+    private void cleanup(StudioBank c) {
+        activity.dialog().setTitle("老录音降噪").setSingleChoiceItems(
+                new String[]{"关闭", "自动估算底噪 · 最多 1 dB", "手动设置"}, c.effects.optInt("cleanup"), (d, i) -> {
+                    d.dismiss();
+                    if (i == 2) { editTuning(c, false); return; }
+                    JSONObject e = copy(c);
+                    if (i == 0) e.remove("cleanup"); else put(e, "cleanup", 1);
+                    activity.saveBank(c.withPcm(c.multiplier, c.preset, e));
+                }).setNegativeButton("取消", null).show();
+    }
+
+    private void editTuning(StudioBank c, boolean cross) {
+        LinearLayout body = editor(activity.ui());
+        EditText a = numberField(body, cross ? "截止频率（300–1200 Hz）" : "噪声底（−144 至 −40 dBFS）",
+                cross ? c.effects.optDouble("crossHz", 700) : c.effects.optDouble("noiseFloor", -101.1));
+        EditText b = numberField(body, cross ? "对侧声道衰减（3–15 dB）" : "最大降噪（0.1–12 dB）",
+                cross ? c.effects.optDouble("crossDb", 12) : c.effects.optDouble("noiseMax", 6));
+        EditText strength = cross ? null : numberField(body, "降噪强度（1–100%）", c.effects.optDouble("noiseStrength", .5) * 100);
+        PlayerDialog dialog = activity.dialog().setTitle(cross ? "自定义交叉馈送" : "手动降噪").setView(body)
+                .setNegativeButton("取消", null).setPositiveButton("保存", null).create();
+        dialog.setOnShowListener(d -> dialog.getButton(PlayerDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            Double x = number(a, cross ? 300 : -144, cross ? 1200 : -40, false);
+            Double y = number(b, cross ? 3 : .1, cross ? 15 : 12, false);
+            if (x == null || y == null) return;
+            JSONObject e = copy(c);
+            if (cross) {
+                put(e, "crossfeed", "custom"); put(e, "crossHz", x); put(e, "crossDb", y);
+            } else {
+                Double s = number(strength, 1, 100, false);
+                if (s == null) return;
+                put(e, "cleanup", 2); put(e, "noiseFloor", x); put(e, "noiseMax", y); put(e, "noiseStrength", s / 100);
+            }
+            dialog.dismiss(); activity.saveBank(c.withPcm(c.multiplier, c.preset, e));
+        }));
+        dialog.show();
+    }
+
+    private void chooseIr(StudioBank c) {
+        PlayerSheet sheet = new PlayerSheet(activity, "耳机脉冲响应");
+        sheet.option("关闭", "不使用响应文件", !c.effects.has("headphoneIr"), () -> {
+            JSONObject e = copy(c); e.remove("headphoneIr");
+            activity.saveBank(c.withPcm(c.multiplier, c.preset, e));
+        });
+        sheet.option("选择 WAV 文件", "须与歌曲采样率相同 · 最多 65536 点 · 自动预留余量",
+                false, () -> activity.pickAudio(MainActivity.IR_IMPORT, false));
+        sheet.present();
+    }
+
+    void importIr(Uri uri) {
+        int slot = activity.eqImportSlot();
+        loader.execute(() -> {
+            try {
+                JSONObject response = HeadphoneIr.read(activity, uri);
+                activity.runOnUiThread(() -> {
+                    if (activity.isFinishing() || activity.isDestroyed()) return;
+                    activity.dialog().setTitle("耳机脉冲响应").setMessage(HeadphoneIr.summary(response))
+                            .setNegativeButton("取消", null).setPositiveButton("应用", (d, i) -> {
+                                StudioBank c = activity.studioSettings(slot);
+                                JSONObject e = copy(c); put(e, "headphoneIr", response);
+                                activity.saveImportedBank(slot, c.withPcm(c.multiplier, c.preset, e));
+                            }).show();
+                });
+            } catch (Exception error) {
+                activity.runOnUiThread(() -> activity.toast("导入失败 · " + error.getMessage()));
+            }
+        });
     }
 
     private void phase(StudioBank config, int input) {
@@ -1070,6 +1161,8 @@ final class StudioScreen {
     }
     private static String crossName(StudioBank config) {
         int index = Math.max(0, Arrays.asList(CROSS_CODES).indexOf(config.effects.optString("crossfeed", "off")));
+        if (index == 3) return String.format(Locale.ROOT, "%.1f Hz · %.1f dB",
+                config.effects.optDouble("crossHz", 700), config.effects.optDouble("crossDb", 12));
         return UiStrings.t(CROSS_NAMES[index]);
     }
     private static String[] presetCatalog() {

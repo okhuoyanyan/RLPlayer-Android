@@ -1309,7 +1309,7 @@ final class UsbPlaybackChecks {
                     last = new JSONObject(NativeDsp.renderWithTypedEq(in.getFd(), out.getFd(), 0, carrier, level,
                             StudioBank.dsdPreset(new JSONObject()), 0, 0, "off", null, -1, 0, 0, "none", 0,
                             "cpu", 32, ignored -> {}, null, null, 0, 0, 0, "", "", 0, false,
-                            words, 0, ignored -> {}, 0, sourceFrames, mode == 0 ? "reference" : "auto", false));
+                            words, 0, ignored -> {}, 0, sourceFrames, mode == 0 ? "reference" : "auto", false, null, -1));
                     require(last.getLong("generatedDsdFrames") == (long) sourceFrames * level
                             && output[mode].length() == 44 + words * 8L, "DSD comparison length");
                 }

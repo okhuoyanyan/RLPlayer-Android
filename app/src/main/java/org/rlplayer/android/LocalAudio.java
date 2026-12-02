@@ -357,7 +357,8 @@ final class LocalAudio {
     static boolean canSeekWithoutHistory(JSONObject effects, int dsdMultiple) {
         if (dsdMultiple != 0) return false;
         if (effects == null) return true;
-        if (!"off".equals(effects.optString("crossfeed", "off"))
+        if (effects.optBoolean("loudness") || effects.optInt("cleanup") != 0 || effects.has("headphoneIr")
+                || !"off".equals(effects.optString("crossfeed", "off"))
                 || !"none".equals(StudioBank.pcmShaper(effects)) || effects.optInt("validBits") != 0) return false;
         JSONObject headphone = effects.optJSONObject("headphoneEq");
         return !activeEq(effects.optJSONArray("eq")) && (headphone == null || !headphone.optBoolean("enabled")
@@ -1260,12 +1261,12 @@ final class LocalAudio {
         }
     }
 
-    private static String renderNative(int in, int out, int rate, String preset, JSONObject effects)
+    private String renderNative(int in, int out, int rate, String preset, JSONObject effects)
             throws Exception {
         return renderNative(in, out, rate, preset, effects, 0, 0, 0, null, null, null, 0, false);
     }
 
-    private static String renderNative(int in, int out, int rate, String preset, JSONObject effects,
+    private String renderNative(int in, int out, int rate, String preset, JSONObject effects,
                                        int monitorRate, int monitorBits, int dsdMultiple,
                                        LongConsumer progress, LongConsumer scan, Consumer<String> initialFacts,
                                        long startPositionMs, boolean streamingFlac) throws Exception {
@@ -1273,7 +1274,7 @@ final class LocalAudio {
                 progress, scan, initialFacts, startPositionMs, streamingFlac, 0, 0, null, 0, 0);
     }
 
-    private static String renderNative(int in, int out, int rate, String preset, JSONObject effects,
+    private String renderNative(int in, int out, int rate, String preset, JSONObject effects,
                                        int monitorRate, int monitorBits, int dsdMultiple,
                                        LongConsumer progress, LongConsumer scan, Consumer<String> initialFacts,
                                        long startPositionMs, boolean streamingFlac, int rawRingFrames,
@@ -1283,7 +1284,7 @@ final class LocalAudio {
                 initialFacts, startPositionMs, streamingFlac, rawRingFrames, rawStartFrame, beforeWrite, sourceFirst, sourceEnd, false);
     }
 
-    private static String renderNative(int in, int out, int rate, String preset, JSONObject effects,
+    private String renderNative(int in, int out, int rate, String preset, JSONObject effects,
                                        int monitorRate, int monitorBits, int dsdMultiple,
                                        LongConsumer progress, LongConsumer scan, Consumer<String> initialFacts,
                                        long startPositionMs, boolean streamingFlac, int rawRingFrames,
@@ -1312,14 +1313,22 @@ final class LocalAudio {
         int outputBits = integerOption(effects, "outputBits"), validBits = integerOption(effects, "validBits");
         int taps = effects.optInt("taps", 0);
         String backend = effects.optString("pcmBackend", "cpu");
-        return NativeDsp.renderWithTypedEq(in, out, rate, monitorRate,
-                dsdMultiple, dsdMultiple != 0 ? StudioBank.dsdPreset(effects) : preset,
-                gain[0], gain[1], crossfeed, bands, phaseMix, outputBits,
-                validBits, shaper, taps, backend, monitorBits, progress, scan, initialFacts,
-                effects.optInt("twoStage", 0),
-                headphone == null ? 0.0 : headphone.optDouble("eqPreampDb", 0.0), Math.max(0, preamp),
-                StudioBank.option(effects, "sdmModulator"), StudioBank.option(effects, "sdmDither"), startPositionMs, streamingFlac,
-                rawRingFrames, rawStartFrame, beforeWrite, sourceFirst, sourceEnd, StudioBank.sdmExecution(effects), streamingDsd);
+        double[] tuning = { effects.optDouble("crossHz", 700), effects.optDouble("crossDb", 12),
+                effects.optDouble("volumeDb", 0), effects.optBoolean("loudness") ? 1 : 0,
+                effects.optBoolean("isp") ? 1 : 0, effects.optDouble("cleanup", 0),
+                effects.optDouble("noiseFloor", -101.1), effects.optDouble("noiseStrength", .5),
+                effects.optDouble("noiseMax", 6) };
+        try (ParcelFileDescriptor ir = HeadphoneIr.open(playbackContext, effects)) {
+            return NativeDsp.renderWithTypedEq(in, out, rate, monitorRate,
+                    dsdMultiple, dsdMultiple != 0 ? StudioBank.dsdPreset(effects) : preset,
+                    gain[0], gain[1], crossfeed, bands, phaseMix, outputBits,
+                    validBits, shaper, taps, backend, monitorBits, progress, scan, initialFacts,
+                    effects.optInt("twoStage", 0),
+                    headphone == null ? 0.0 : headphone.optDouble("eqPreampDb", 0.0), Math.max(0, preamp),
+                    StudioBank.option(effects, "sdmModulator"), StudioBank.option(effects, "sdmDither"), startPositionMs, streamingFlac,
+                    rawRingFrames, rawStartFrame, beforeWrite, sourceFirst, sourceEnd, StudioBank.sdmExecution(effects), streamingDsd,
+                    tuning, ir == null ? -1 : ir.getFd());
+        }
     }
 
     private static int appendEq(JSONArray eq, double[] buffer, int index) throws Exception {

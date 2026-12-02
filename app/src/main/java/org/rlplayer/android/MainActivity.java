@@ -43,7 +43,7 @@ import java.util.function.BiConsumer;
 
 public final class MainActivity extends Activity {
     static final int LISTEN = 0, LIBRARY = 1, STUDIO = 2, DEVICES = 3, NOW = 4, DETAIL = 5, FAVORITES = 6;
-    static final int FILES = 11, DIRECTORY = 12, EXPORT = 13, TRANSFER = 14, EQ_IMPORT = 16, HEADPHONE_IMPORT = 17;
+    static final int FILES = 11, DIRECTORY = 12, EXPORT = 13, TRANSFER = 14, EQ_IMPORT = 16, HEADPHONE_IMPORT = 17, IR_IMPORT = 65;
     static final String SCREEN_DIRECTION_KEY = ScreenDirection.KEY;
     private static final int STUDIO_PCM_FILE = 61, STUDIO_DSD_FILE = 62, LOCAL_COVER_IMAGE = 63, CAST_SCREEN = 64;
     private static final int[] NAV_SCREENS = {FAVORITES, LISTEN, LIBRARY, STUDIO};
@@ -218,7 +218,7 @@ public final class MainActivity extends Activity {
             if (screen == DETAIL) screen = LIBRARY;
         }
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
-        audio = new LocalAudio(getContentResolver(), getCacheDir());
+        audio = new LocalAudio(this, getCacheDir());
         library = MusicLibrary.get(this);
         libraryScreen = new LibraryScreen(this);
         studio = new StudioScreen(this);
@@ -1393,7 +1393,7 @@ public final class MainActivity extends Activity {
     }
 
     void pickAudio(int request, boolean multiple) {
-        if (request == EQ_IMPORT) eqImportSlot = bank;
+        if (request == EQ_IMPORT || request == IR_IMPORT) eqImportSlot = bank;
         if (request == FILES || request == TRANSFER) {
             boolean importing = request == FILES;
             AudioFilePicker.show(this, importing ? UiStrings.t("添加音乐文件") : UiStrings.t("选择传给电脑的音乐"), importing,
@@ -1454,6 +1454,7 @@ public final class MainActivity extends Activity {
         } else if ((request == STUDIO_PCM_FILE || request == STUDIO_DSD_FILE) && uri != null) {
             acceptStudioFile(uri, data.getFlags(), request == STUDIO_DSD_FILE);
         } else if (request == TRANSFER && uri != null) remote.transfer(uri);
+        else if (request == IR_IMPORT && uri != null) studio.importIr(uri);
         else if (request == EQ_IMPORT && uri != null) studio.importEq(uri);
         else if (request == HEADPHONE_IMPORT && uri != null) studio.importHeadphone(uri);
     }

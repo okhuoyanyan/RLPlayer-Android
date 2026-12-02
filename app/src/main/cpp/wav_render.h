@@ -31,7 +31,17 @@ struct Effects {
     double peq_preamp_db = 0;
     std::string sdm_modulator;
     std::string sdm_dither;
+    double cross_hz = 700, cross_db = 12;
+    double listen_db = 0;
+    bool loudness = false, isp = false;
+    int cleanup = 0; // 1 automatic, 2 manual
+    double noise_floor = -101.1, strength = .5, max_reduction = 6;
+    int ir_fd = -1; // borrowed only during this call
+    double cutoff() const { return crossfeed == "custom" ? cross_hz : 700; }
+    double level() const { return crossfeed == "custom" ? cross_db : crossfeed == "standard" ? 6 : 12; }
 };
+
+std::string inspect_headphone_ir(int fd);
 
 struct RenderInterrupted : std::runtime_error {
     RenderInterrupted() : std::runtime_error("音频处理已取消") {}

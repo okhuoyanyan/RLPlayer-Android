@@ -176,6 +176,8 @@ public final class PlaybackService extends Service {
             String crossfeed = facts == null ? "" : facts.optString("crossfeed");
             pcmEffectsChanged = facts != null && (Double.isFinite(appliedPcmGainDb) && appliedPcmGainDb != 0
                     || facts.optDouble("headphonePreampDb", 0) != 0 || facts.optInt("eqBands") > 0
+                    || facts.optDouble("ispTrim", 0) != 0 || facts.optDouble("loudBass", 0) != 0
+                    || facts.optInt("cleanup") != 0 || facts.optInt("irTaps") > 0
                     || !crossfeed.isEmpty() && !"off".equals(crossfeed)
                     || !"none".equals(facts.optString("dither", "none"))
                     || !"none".equals(facts.optString("noiseShaping", "none")));
@@ -2863,7 +2865,19 @@ public final class PlaybackService extends Service {
         int eq = result.facts.optInt("eqBands", 0);
         if (eq > 0) rendered += " · PEQ " + eq + " 段";
         String crossfeed = result.facts.optString("crossfeed", "off");
-        if (!"off".equals(crossfeed)) rendered += " · 交叉馈送 " + crossfeed;
+        if (!"off".equals(crossfeed)) rendered += " · 交叉馈送 " + (result.facts.has("crossHz")
+                ? result.facts.optDouble("crossHz") + " Hz / " + result.facts.optDouble("crossDb") + " dB" : crossfeed);
+        if (result.facts.optDouble("loudBass", 0) > 0)
+            rendered += " · 低频补偿 +" + result.facts.optDouble("loudBass") + " dB";
+        if (result.facts.optInt("irTaps") > 0) rendered += " · 耳机响应 " + result.facts.optInt("irTaps") + " 点";
+        if (result.facts.optLong("ispFrames") > 0)
+            rendered += String.format(java.util.Locale.ROOT, " · 插值峰值 %.3f（%s）%+.1f dB",
+                    result.facts.optDouble("ispPeak"), "full".equals(result.facts.optString("ispScan")) ? "全曲" : "前 10 秒",
+                    result.facts.optDouble("ispTrim"));
+        if (result.facts.optInt("cleanup") != 0)
+            rendered += "insufficient".equals(result.facts.optString("cleanupState")) ? " · 降噪证据不足"
+                    : result.facts.has("cleanupMaxDb") ? String.format(java.util.Locale.ROOT, " · 最大降噪 %.2f dB",
+                            result.facts.optDouble("cleanupMaxDb")) : " · 降噪分析中";
         if (!result.facts.isNull("phaseMix")) rendered += " · 相位 " + level(result.facts.optDouble("phaseMix", 0));
         String shaper = result.facts.optString("shaper", "none");
         if (!"none".equals(shaper)) rendered += " · 整形 " + shaper;

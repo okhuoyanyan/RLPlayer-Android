@@ -147,7 +147,7 @@ static jstring render_advanced(JNIEnv* env, jint input_fd,
        jstring sdm_modulator = nullptr, jstring sdm_dither = nullptr, jlong start_ms = 0,
        bool input_flac = false, jint raw_ring = 0, jlong raw_start = 0,
        jobject before_write = nullptr, jlong source_first = 0, jlong source_end = 0,
-       jstring sdm_execution = nullptr, bool input_dsd = false) {
+       jstring sdm_execution = nullptr, bool input_dsd = false, jdoubleArray tuning = nullptr, jint ir_fd = -1) {
     try {
         const JniString mode(env, crossfeed);
         const JniString noise_mode(env, shaper);
@@ -160,6 +160,20 @@ static jstring render_advanced(JNIEnv* env, jint input_fd,
         effects.stages = static_cast<unsigned>(stages);
         effects.headphone_preamp_db = headphone_preamp;
         effects.peq_preamp_db = peq_preamp;
+        if (tuning) {
+            if (env->GetArrayLength(tuning) != 9) throw std::invalid_argument("音乐台参数不完整");
+            double p[9];
+            env->GetDoubleArrayRegion(tuning, 0, 9, p);
+            if (env->ExceptionCheck()) return nullptr;
+            if ((p[3] != 0 && p[3] != 1) || (p[4] != 0 && p[4] != 1)
+                || (p[5] != 0 && p[5] != 1 && p[5] != 2)) throw std::invalid_argument("未知音效模式");
+            effects.cross_hz = p[0]; effects.cross_db = p[1]; effects.listen_db = p[2];
+            effects.loudness = p[3] != 0; effects.isp = p[4] != 0; effects.cleanup = int(p[5]);
+            effects.noise_floor = p[6]; effects.strength = p[7]; effects.max_reduction = p[8];
+        }
+        effects.ir_fd = ir_fd;
+        if (dsd_multiple && (effects.loudness || effects.isp || effects.cleanup || ir_fd >= 0))
+            throw std::invalid_argument("请切回 PCM 使用所选音效");
         if (backend) {
             const JniString backend_name(env, backend);
             if (env->ExceptionCheck()) return nullptr;
@@ -366,12 +380,12 @@ Java_org_rlplayer_android_NativeDsp_renderWithTypedEq(JNIEnv* env, jclass, jint 
        jobject frames_written, jobject peak_scan, jobject initial_facts, jint stages, jdouble headphone_preamp,
        jdouble peq_preamp, jstring sdm_modulator, jstring sdm_dither, jlong start_ms, jboolean input_flac,
        jint raw_ring, jlong raw_start, jobject before_write, jlong source_first, jlong source_end,
-       jstring sdm_execution, jboolean input_dsd) {
+       jstring sdm_execution, jboolean input_dsd, jdoubleArray tuning, jint ir_fd) {
     return render_advanced(env, in, out, rate, preset, volume, headroom, crossfeed, bands, mix,
                            output_bits, valid_bits, shaper, taps, backend, monitor_rate,
                            dsd_multiple, frames_written, peak_scan, monitor_bits, initial_facts, true, stages,
                            headphone_preamp, peq_preamp, sdm_modulator, sdm_dither, start_ms, input_flac == JNI_TRUE,
-                           raw_ring, raw_start, before_write, source_first, source_end, sdm_execution, input_dsd == JNI_TRUE);
+                           raw_ring, raw_start, before_write, source_first, source_end, sdm_execution, input_dsd == JNI_TRUE, tuning, ir_fd);
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -759,4 +773,10 @@ Java_org_rlplayer_android_NativeDsdStream_configureCpuProbe(JNIEnv* env, jclass,
 extern "C" JNIEXPORT void JNICALL
 Java_org_rlplayer_android_NativeDsdStream_configureRingHistoryProbe(JNIEnv*, jclass, jboolean enabled) {
     rlplayer::android::dsd_cpu_probe::ring_history.store(enabled != 0, std::memory_order_relaxed);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_rlplayer_android_NativeDsp_inspectHeadphoneIr(JNIEnv* env, jclass, jint fd) {
+    try { return env->NewStringUTF(rlplayer::android::inspect_headphone_ir(fd).c_str()); }
+    catch (const std::exception& e) { rlplayer::android::throw_java_io(env, e.what()); return nullptr; }
 }

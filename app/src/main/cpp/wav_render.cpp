@@ -4,6 +4,7 @@
 #include "android_adreno_fir.h"
 #include "dsd_cic.h"
 #include "engine/pipeline.h"
+#include "vendor/rlplayer-3.6.12/dsp/oversample_peak.h"
 
 #include <algorithm>
 #include <array>
@@ -295,6 +296,7 @@ void copy_wav(int input_fd, int output_fd, uint64_t input_size,
 void read_pcm(int input_fd, const WavFormat& wav, uint64_t frame, size_t count,
               std::vector<uint8_t>& bytes, rta::audio::AudioBuffer& input) {
     const auto width = wav.bits / 8;
+    if (bytes.size() < count * wav.frame_bytes) bytes.resize(count * wav.frame_bytes);
     read_at(input_fd, wav.data_offset + frame * wav.frame_bytes,
             bytes.data(), count * wav.frame_bytes);
     input.isFloat = wav.floating;
@@ -774,6 +776,83 @@ std::string backend_fields(std::string_view requested, const adreno_fir::Session
            ",\"gpuFallbackReason\":" + quote_json(fallback);
 }
 
+struct SourcePeak {
+    uint64_t frames = 0, overs = 0;
+    double peak = 0, trim = 0;
+};
+
+// Retain seven neighbouring samples across decoder blocks. Repeat endpoints
+// only at the real scan boundaries, never at the internal chunk boundaries.
+SourcePeak scan_peak(int fd, const WavFormat& wav, const StreamPcmInput* stream,
+                     uint64_t first, bool preview, const std::function<bool()>& cancelled) {
+    SourcePeak p;
+    p.frames = preview ? std::min<uint64_t>(wav.frames, 10ULL * wav.rate) : wav.frames;
+    const auto& kernel = rta::dsp::isp_kernel();
+    rta::audio::AudioBuffer samples;
+    samples.channels = wav.channels;
+    samples.bits = wav.bits;
+    samples.rate = wav.rate;
+    std::vector<uint8_t> bytes;
+    std::vector<std::array<double, 8>> windows(wav.channels);
+    for (uint64_t pos = 0; pos < p.frames;) {
+        check_cancelled(cancelled);
+        const size_t count = std::min<uint64_t>(kChunkFrames, p.frames - pos);
+        if (stream) stream->read(first + pos, count, samples.raw);
+        else read_pcm(fd, wav, first + pos, count, bytes, samples);
+        const size_t finish = pos + count == p.frames ? count + 4 : count;
+        for (unsigned ch = 0; ch < wav.channels; ++ch) {
+            auto& w = windows[ch];
+            if (!pos) w.fill(samples.sample(0, ch));
+            for (size_t i = 0; i < finish; ++i) {
+                std::move(w.begin() + 1, w.end(), w.begin());
+                w[7] = samples.sample(std::min(i, count - 1), ch);
+                if (pos + i < 4) continue;
+                for (const auto& phase : kernel) {
+                    double y = 0;
+                    for (int t = 0; t < 8; ++t) y += w[t] * phase[t];
+                    p.peak = std::max(p.peak, std::abs(y));
+                    if (std::abs(y) > 1) ++p.overs;
+                }
+            }
+        }
+        pos += count;
+    }
+    if (p.peak > 1) p.trim = -std::min(3., .1 + std::ceil(200 * std::log10(p.peak)) / 10.);
+    return p;
+}
+
+struct HeadphoneIr {
+    WavFormat wav;
+    std::vector<std::vector<double>> taps;
+    double trim = 0;
+};
+
+HeadphoneIr read_ir(int fd) {
+    auto w = inspect_wav(fd, file_info(fd).size);
+    if (w.channels > 2 || !w.frames || w.frames > 65536)
+        throw std::invalid_argument("耳机响应只接受单声道或双声道 WAV，长度最多 65536 个采样点");
+    rta::audio::AudioBuffer samples;
+    samples.channels = w.channels;
+    samples.bits = w.bits;
+    samples.rate = w.rate;
+    std::vector<uint8_t> bytes;
+    read_pcm(fd, w, 0, w.frames, bytes, samples);
+    HeadphoneIr ir{w, std::vector<std::vector<double>>(w.channels)};
+    double bound = 1;
+    for (unsigned ch = 0; ch < w.channels; ++ch) {
+        double sum = 0;
+        for (size_t i = 0; i < w.frames; ++i) {
+            const double v = samples.sample(i, ch);
+            ir.taps[ch].push_back(v);
+            sum += std::abs(v);
+        }
+        if (!(sum > 0 && sum <= 1000)) throw std::invalid_argument("耳机响应的声道静音或增益异常");
+        bound = std::max(bound, sum);
+    }
+    ir.trim = -20 * std::log10(bound);
+    return ir;
+}
+
 size_t validate_effects(const Effects& effects, const WavFormat& wav) {
     validate_taps(effects.taps);
     if (effects.stages > 2) throw std::invalid_argument("升频级数须为自动、一级或两级");
@@ -788,8 +867,14 @@ size_t validate_effects(const Effects& effects, const WavFormat& wav) {
         throw std::invalid_argument("耳机校正前级范围为 -60 到 24 dB");
     if (!in_range(effects.peq_preamp_db, 0, 24))
         throw std::invalid_argument("参数均衡前级提升范围为 0 到 24 dB");
-    if (effects.crossfeed != "off" && effects.crossfeed != "light" && effects.crossfeed != "standard")
+    if (effects.crossfeed != "off" && effects.crossfeed != "light" && effects.crossfeed != "standard" && effects.crossfeed != "custom")
         throw std::invalid_argument("未知的耳机交叉馈送预设");
+    if (!in_range(effects.cutoff(), 300, 1200) || !in_range(effects.level(), 3, 15))
+        throw std::invalid_argument("交叉馈送频率须为 300–1200 Hz，衰减须为 3–15 dB");
+    if (!in_range(effects.listen_db, -60, 0) || effects.cleanup < 0 || effects.cleanup > 2 ||
+        !in_range(effects.noise_floor, -144, -40) || !in_range(effects.strength, .01, 1) ||
+        !in_range(effects.max_reduction, .1, 12))
+        throw std::invalid_argument("降噪或等响度参数超出范围");
     if (effects.crossfeed != "off" && (wav.channels != 2 || wav.rate < 8000))
         throw std::invalid_argument("耳机交叉馈送需要采样率至少 8 kHz 的双声道源文件");
     if (effects.phase_mix != -1.0 && !in_range(effects.phase_mix, 0, 1))
@@ -813,7 +898,8 @@ void configure_signal_effects(rta::engine::PipelineConfig& config, const Effects
     config.volumeDb = effects.volume_db - effects.headroom_db + effects.peq_preamp_db;
     config.volumeEnabled = config.volumeDb != 0.0;
     config.crossfeed.enabled = effects.crossfeed != "off";
-    config.crossfeed.levelDb = effects.crossfeed == "standard" ? 6.0 : 12.0;
+    config.crossfeed.levelDb = effects.level();
+    config.crossfeed.cutoffHz = effects.cutoff();
     if (effects.headphone_preamp_db) {
         config.channel.resize(wav.channels);
         for (auto& channel : config.channel) channel.gainDb = effects.headphone_preamp_db;
@@ -867,6 +953,12 @@ std::string render_result(const WavFormat& wav, uint32_t rate, uint64_t frames,
 }
 
 } // namespace
+
+std::string inspect_headphone_ir(int fd) {
+    const auto ir = read_ir(fd);
+    return "{\"frames\":" + std::to_string(ir.wav.frames) + ",\"rate\":" + std::to_string(ir.wav.rate) +
+           ",\"channels\":" + std::to_string(ir.wav.channels) + ",\"trim\":" + std::to_string(ir.trim) + "}";
+}
 
 std::vector<const char*> preset_names() {
     std::vector<const char*> names;
@@ -1038,7 +1130,8 @@ std::string render_wav(int input_fd, int output_fd, uint32_t output_rate,
     const auto quantization = pcm_quantization(effects.shaper, effective_bits, wav.floating && monitor_rate ? monitor_rate : (output_rate ? output_rate : wav.rate));
     const auto requested_shaper = quantization.mode;
     const bool explicit_quantization = effects.valid_bits || requested_shaper != rta::dsp::Shaper::None;
-    const bool signal_effects = effects.volume_db != 0.0 || effects.headroom_db != 0.0 ||
+    const bool history = effects.cleanup || effects.loudness || effects.ir_fd >= 0;
+    const bool signal_effects = history || effects.isp || effects.volume_db != 0.0 || effects.headroom_db != 0.0 ||
                                 effects.crossfeed != "off" || active_eq != 0 || effects.headphone_preamp_db != 0 ||
                                 effects.peq_preamp_db != 0;
     const bool resampling = output_rate != 0 && output_rate != wav.rate;
@@ -1087,7 +1180,7 @@ std::string render_wav(int input_fd, int output_fd, uint32_t output_rate,
     };
     // Additive dither, an error-feedback quantizer, crossfeed and EQ have
     // state preceding the seek point. They must continue using the full path.
-    const bool exact_seek = monitor_rate && ratio % listen_divisor == 0
+    const bool exact_seek = !history && monitor_rate && ratio % listen_divisor == 0
         && effects.crossfeed == "off" && active_eq == 0 && effects.shaper == "none"
         && !effects.valid_bits && !wav.floating && output_bits >= wav.bits;
     const bool seek_eligible = exact_seek || streaming_dsd && ring;
@@ -1120,6 +1213,41 @@ std::string render_wav(int input_fd, int output_fd, uint32_t output_rate,
     config.pcmAutoDither = effects.shaper == "auto";
     config.monitorPcmPeak = wav.floating || signal_effects || explicit_quantization || (effects.output_bits && output_bits < wav.bits);
     configure_signal_effects(config, effects, wav, active_eq);
+    const auto isp = effects.isp ? scan_peak(input_fd, wav, streamed, source_first, monitor_rate != 0, cancelled) : SourcePeak{};
+    auto& cleanup = config.recordingCleanup;
+    cleanup.enabled = effects.cleanup != 0;
+    cleanup.noiseMode = effects.cleanup == 1 ? rta::dsp::RecordingCleanupNoiseMode::Auto
+                                              : rta::dsp::RecordingCleanupNoiseMode::Manual;
+    cleanup.strength = effects.strength;
+    cleanup.maxReductionDb = effects.max_reduction;
+    cleanup.noiseFloorDbfs = effects.noise_floor;
+    config.loudnessEnabled = effects.loudness;
+    const double bass = effects.loudness ? rta::dsp::loudness_effect_db(config.loudness, effects.listen_db) : 0;
+    double boost = config.volumeDb + effects.headphone_preamp_db;
+    for (const auto& band : effects.eq) boost += std::max(0., band.db);
+    // Reserve both shelves in addition to positive EQ gains and tagged gain.
+    const double loud_trim = bass > 0 ? -std::max(0., boost + 1.5 * bass) : 0;
+    size_t ir_length = 0;
+    double ir_trim = 0;
+    if (effects.ir_fd >= 0) {
+        const auto ir = read_ir(effects.ir_fd);
+        if (ir.wav.rate != wav.rate || ir.wav.channels > wav.channels || wav.channels > 2)
+            throw std::invalid_argument("耳机响应须与输入采样率相同，双声道响应只适用于双声道");
+        ir_length = ir.wav.frames;
+        ir_trim = ir.trim;
+        config.channel.resize(wav.channels);
+        for (unsigned c = 0; c < wav.channels; ++c)
+            config.channel[c].ir = ir.taps[ir.wav.channels == 1 ? 0 : c];
+    }
+    config.preAttenDb = isp.trim + loud_trim + ir_trim;
+    const auto tuning_facts = ",\"crossHz\":" + std::to_string(effects.cutoff())
+        + ",\"crossDb\":" + std::to_string(effects.level())
+        + ",\"ispScan\":\"" + (!isp.frames ? "off" : isp.frames < wav.frames ? "partial" : "full") + "\""
+        + ",\"ispPeak\":" + std::to_string(isp.peak) + ",\"ispOvers\":" + std::to_string(isp.overs)
+        + ",\"ispFrames\":" + std::to_string(isp.frames) + ",\"ispTrim\":" + std::to_string(isp.trim)
+        + ",\"loudBass\":" + std::to_string(bass) + ",\"loudTrim\":" + std::to_string(loud_trim)
+        + ",\"cleanup\":" + std::to_string(effects.cleanup)
+        + ",\"irTaps\":" + std::to_string(ir_length) + ",\"irTrim\":" + std::to_string(ir_trim);
     PcmFilterFacts taps_facts;
     if (resampling) {
         const auto verified = std::ranges::find(kExportPresets, preset, &VerifiedPreset::name);
@@ -1140,7 +1268,8 @@ std::string render_wav(int input_fd, int output_fd, uint32_t output_rate,
     const auto fir_end = planned_end(taps_facts.plan, output_rate);
     const double crossfeed_tail = config.crossfeed.enabled
         ? static_cast<double>(rta::dsp::Crossfeed(config.crossfeed, wav.rate).tail_frames()) * ratio : 0.0;
-    const auto planned_tail = static_cast<uint64_t>(std::ceil(fir_end.tail + crossfeed_tail));
+    const auto planned_tail = static_cast<uint64_t>(std::ceil(fir_end.tail + crossfeed_tail + ratio *
+        ((ir_length ? ir_length - 1 : 0) + (cleanup.enabled ? cleanup.fftSize - 1 : 0))));
     if (!output_size_fits((wav.frames - source_start) * ratio + planned_tail))
         throw std::runtime_error("计入滤波器尾部后，处理结果超过 WAV 的 4 GiB 容量");
     // Align to the ordinary input block lattice and restart both FIR stages
@@ -1160,6 +1289,7 @@ std::string render_wav(int input_fd, int output_fd, uint32_t output_rate,
         + ",\"monitorStreamingDsd\":" + (streaming_dsd ? "true" : "false")
         + ",\"monitorFastSeekEligible\":" + (seek_eligible ? "true" : "false");
     rta::engine::Pipeline pipeline(config);
+    if (effects.loudness) pipeline.set_loudness_volume_db(effects.listen_db);
     std::unique_ptr<adreno_fir::Session> gpu;
     std::string fallback;
     if (effects.pcm_backend != "cpu") {
@@ -1219,7 +1349,7 @@ std::string render_wav(int input_fd, int output_fd, uint32_t output_rate,
                 ",\"engineBits\":" + std::to_string(output_bits) + ",\"engineValidBits\":" + std::to_string(engine_valid_bits) +
                 ",\"generatedDsdRate\":0,\"monitorAntiAliased\":" + (listen_divisor > 1 ? "true" : "false") +
                 ",\"preset\":\"" + (resampling ? std::string(preset) : std::string()) + "\"," +
-                filter_fields(taps_facts, effects.taps, false, used_fixed, pipeline.prepared_resampler()) + backend + seek_facts + precision_facts + "}");
+                filter_fields(taps_facts, effects.taps, false, used_fixed, pipeline.prepared_resampler()) + backend + seek_facts + precision_facts + tuning_facts + "}");
         }
         if (progress) progress(frames - (ring ? monitor_start : 0));
     };
@@ -1287,7 +1417,8 @@ std::string render_wav(int input_fd, int output_fd, uint32_t output_rate,
             if (resampling && !stats.usedResample) throw std::runtime_error("未能启动 PCM 重采样");
             delay = static_cast<size_t>(std::llround(pipeline.algorithmic_latency_out_frames()));
             tail = static_cast<size_t>(std::ceil(pipeline.resampler_tail_out_frames() +
-                                                pipeline.crossfeed_tail_out_frames()));
+                                                pipeline.crossfeed_tail_out_frames() + pipeline.recording_cleanup_tail_out_frames() +
+                                                pipeline.convolution_tail_out_frames()));
             used_fixed = stats.usedFixed;
             zero_pad = stats.zeroPad;
             if (listener) listener->drop_head(delay);
@@ -1329,6 +1460,14 @@ std::string render_wav(int input_fd, int output_fd, uint32_t output_rate,
                          file_bits, listen_divisor > 1 ? file_bits : std::min(engine_valid_bits, file_bits),
                          actual_shaper, zero_pad);
     result.pop_back();
+    result += tuning_facts;
+    if (const auto* stats = pipeline.prepared_recording_cleanup_stats()) {
+        result += ",\"cleanupState\":\"" + std::string(rta::dsp::recording_cleanup_auto_state_name(stats->autoState))
+            + "\",\"cleanupMeanDb\":" + std::to_string(stats->meanReductionDb)
+            + ",\"cleanupMaxDb\":" + std::to_string(stats->maxReductionDb)
+            + ",\"cleanupRejected\":" + std::to_string(stats->autoRejectedMusicFrames)
+            + ",\"cleanupFloor\":" + (stats->autoEstimateValid ? std::to_string(stats->estimatedNoiseFloorDbfs) : "null");
+    }
     const auto actual_dither = is_dither(actual_shaper) ? actual_shaper :
         actual_shaper == rta::dsp::Shaper::None ? rta::dsp::Shaper::None : quantization.additive_dither;
     const auto actual_noise = shaping_order > 0 ? actual_shaper : rta::dsp::Shaper::None;
@@ -1443,7 +1582,8 @@ uint64_t stream_dsd_source(int fd, const WavFormat& wav,
             if (prepared) prepared(*resampler);
             drop = static_cast<size_t>(std::llround(pipeline.algorithmic_latency_out_frames()));
             tail = static_cast<size_t>(std::ceil(pipeline.resampler_tail_out_frames() +
-                                                pipeline.crossfeed_tail_out_frames()));
+                                                pipeline.crossfeed_tail_out_frames() + pipeline.recording_cleanup_tail_out_frames() +
+                                                pipeline.convolution_tail_out_frames()));
             drain = drop + tail;
         }
         deliver(planes.front().size());
@@ -2012,7 +2152,7 @@ std::string render_dsd_monitor(int input_fd, int output_fd, unsigned multiple, u
     const auto plan = plan_dsd(wav, dsd_rate, *preset, effects.stages);
     const auto ending = planned_end(plan, dsd_rate);
     const auto crossfeed_tail = effects.crossfeed == "off" ? 0 :
-        rta::dsp::Crossfeed({true, 700.0, effects.crossfeed == "standard" ? 6.0 : 12.0}, wav.rate).tail_frames();
+        rta::dsp::Crossfeed({true, effects.cutoff(), effects.level()}, wav.rate).tail_frames();
     const uint64_t dsd_limit = (wav.frames + crossfeed_tail) * multiple + static_cast<uint64_t>(std::ceil(ending.tail));
     const auto divisor = dsd_rate / monitor_rate;
     WavFormat output = wav;

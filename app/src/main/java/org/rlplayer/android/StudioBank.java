@@ -90,7 +90,7 @@ final class StudioBank {
     static JSONObject dsdEffects(JSONObject effects) throws JSONException {
         JSONObject selected = new JSONObject();
         if (effects != null) {
-            for (String key : new String[]{"sdmPreset", "sdmModulator", "sdmDither", "sdmExecution", "pcmBackend", "twoStage", "volumeDb", "headroomDb", "crossfeed",
+            for (String key : new String[]{"sdmPreset", "sdmModulator", "sdmDither", "sdmExecution", "pcmBackend", "twoStage", "volumeDb", "headroomDb", "crossfeed", "crossHz", "crossDb",
                     "eq", "eqPreampDb", "headphoneEq"}) {
                 if (!effects.isNull(key)) selected.put(key, effects.get(key));
             }
@@ -166,6 +166,8 @@ final class StudioBank {
                         return true;
                     continue;
                 case "shaper": case "dither": case "noiseShaping": continue;
+                case "crossHz": case "crossDb": case "noiseFloor": case "noiseStrength": case "noiseMax": continue;
+                case "loudness": case "isp": if (!effects.optBoolean(key)) continue; break;
                 case "crossfeed":
                     if ("off".equals(value)) continue;
                     break;
