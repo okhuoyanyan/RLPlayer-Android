@@ -1,0 +1,13 @@
+RLPlayer Android OpenList component
+GNU Affero General Public License, version 3. See LICENSE in this directory.
+Upstream source is OpenListTeam/OpenList v4.2.10 (7c26f10).
+https://github.com/OpenListTeam/OpenList
+This component uses the cloudcore adaptation distributed in RLPlayer 3.6.12.
+RLPlayer-3.6.12-source.zip SHA-256
+226ae1a87a6e7b88fe4f7dc5fc4c53acde6efda0906f899354a9e72e8f71678f
+
+Android changes on 2026-12-02 include an ARM64 JNI bridge and removal of
+Windows-specific files, unused driver registrations and rclone integration.
+The build uses the remaining source, go.mod and go.sum in this directory
+and tools/build_openlist.py. Generated module notices accompany the app.
+Distribute the corresponding source and notices with each binary release.

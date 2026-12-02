@@ -48,12 +48,31 @@ class Server(BaseHTTPRequestHandler):
 
     def do_POST(self):
         n=int(self.headers.get("Content-Length",0))
-        if not 0<n<4096 or self.path!="/Users/AuthenticateByName":return self.data({},status=400)
+        if not 0<n<4096:return self.data({},status=400)
         values=json.loads(self.rfile.read(n))
+        if self.path.startswith("/api/"):
+            if self.path=="/api/auth/login":
+                if values.get("username")!="test" or values.get("password")!="fixture":
+                    return self.data(dict(code=401))
+                return self.data(dict(code=200,data=dict(token="synthetic")))
+            if self.headers.get("Authorization")!="synthetic":return self.data(dict(code=401))
+            song=dict(name="云端🎧.wav",size=len(audio),is_dir=False,modified="2026-01-01T00:00:00Z")
+            location=values.get("path","")
+            if self.path=="/api/fs/list" and location=="/音乐":
+                return self.data(dict(code=200,data=dict(total=1,content=[song])))
+            if self.path=="/api/fs/get" and location=="/音乐":
+                return self.data(dict(code=200,data=dict(name="音乐",is_dir=True)))
+            if self.path=="/api/fs/get" and location=="/音乐/"+song["name"]:
+                return self.data(dict(code=200,data=dict(**song,raw_url="/test-download")))
+            return self.data(dict(code=404))
+        if self.path!="/Users/AuthenticateByName":return self.data({},status=400)
         if values.get("Username")!="test" or values.get("Pw")!="fixture" or not self.headers.get("X-Emby-Authorization"):
             return self.data({},status=401)
         return self.data({"User":{"Id":"1234"},"AccessToken":"loopbackonly"})
     def do_GET(self):
+        if self.path=="/test-download":
+            assert not self.headers.get("Authorization")
+            return self.data(audio,"audio/wav")
         u=urlsplit(self.path)
         path=u.path
         par={k:v[0] for k,v in parse_qs(u.query).items()}
@@ -69,6 +88,9 @@ class Server(BaseHTTPRequestHandler):
             elif path!="/rest/ping.view":return self.data({},status=404)
             return self.data({"subsonic-response":out})
         if self.headers.get("X-Emby-Token")!="loopbackonly":return self.data({},status=401)
+        if path=="/Users/1234/Views":
+            return self.data(dict(Items=[dict(Id="library1",Name="音乐",CollectionType="music"),
+                                        dict(Id="movies",Name="影片",CollectionType="movies")]))
         if path=="/Users/1234/Items":
             arr=albums if par.get("IncludeItemTypes")=="MusicAlbum" else songs
             n=int(par["StartIndex"])
@@ -80,6 +102,7 @@ class Server(BaseHTTPRequestHandler):
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("adb")
+    parser.add_argument("--openlist",action="store_true")
     args=parser.parse_args()
     adb=[args.adb,"-d"]
     with ThreadingHTTPServer(("127.0.0.1",0),Server) as server:
@@ -88,7 +111,7 @@ def main():
         subprocess.run(adb+["reverse","--no-rebind",rule,rule],check=True)
         threading.Thread(target=server.serve_forever,daemon=True).start()
         try:
-            cmd=adb+["shell","am","instrument","-w","-e","network_accounts",port,"org.rlplayer.android.qa.test/org.rlplayer.android.DeviceChecks"]
+            cmd=adb+["shell","am","instrument","-w","-e","network_accounts",("openlist-" if args.openlist else "")+port,"org.rlplayer.android.qa.test/org.rlplayer.android.DeviceChecks"]
             p=subprocess.run(cmd,stdout=subprocess.PIPE,timeout=210,check=True)
             print(p.stdout.decode("utf8",errors="replace"))
             if b"PASS: QA_ACCOUNTS_PASS" not in p.stdout:raise SystemExit(1)

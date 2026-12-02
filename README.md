@@ -20,11 +20,17 @@
 
 准备 JDK 17，Android SDK Platform 35、Build Tools 35.0.0、NDK 27.0.12077973 和 CMake 3.22.1。设置 JAVA_HOME 和 ANDROID_HOME，选择仅含英文的工程路径。项目内置 Gradle 8.10.2 Wrapper，默认优先使用国内镜像，Gradle 下载文件经过 SHA-256 校验。
 
-在项目根目录的 PowerShell 执行以下命令。它只生成调试包和测试包，不连接手机也不自动播放。
+含其他网盘的完整构建还需 Go 1.27.3 和 Python 3.11 或以上版本。在项目根目录的 PowerShell 执行以下命令。它只生成调试包和测试包，不连接手机也不自动播放。
 
 ~~~powershell
+python -B tools\build_openlist.py
+if ($LASTEXITCODE -ne 0) { throw "OpenList 构建失败" }
 .\gradlew.bat --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
 ~~~
+
+Go 编译产物和依赖许可保存在项目的 .tools 目录。修改 cloudcore 后需再次运行第一步。未构建组件的初始源码也可以单独编译基础播放器和百度网盘。
+
+“其他网盘”提供 115、123、OneDrive 和 Google Drive 的 OpenList 在线授权，以及部分网盘自有应用的官方接口。阿里云盘、夸克、天翼云盘和中国移动云盘需要自己的开放平台权限或已有的 OpenList 服务器。迅雷云盘仅支持连接已挂载的服务器。驱动已经编译不代表各家的真实账号均已通过测试。
 
 编译成功后会显示 BUILD SUCCESSFUL。主程序在 app/build/outputs/apk/debug/app-debug.apk。调试包名为 org.rlplayer.android.dev。不同电脑的调试签名可能不同，请先保护原机数据。测试包包含写入设置和播放音频的检查，请只在单独的测试设备或测试资料中运行。
 
@@ -37,4 +43,5 @@
 - [GPL-3.0-or-later 许可正文](LICENSE) 和 [DSP 来源与修改](app/src/main/cpp/vendor/rlplayer-3.4.0/SOURCE-NOTICE.txt)
 - [dr_libs 声明](app/src/main/cpp/vendor/dr_libs/UPSTREAM.txt)
 - [网络依赖声明](app/src/main/assets/licenses/network/NOTICE.txt)
+- [OpenList 组件与安卓修改](cloudcore/NOTICE.txt) 和 [AGPL-3.0 许可](cloudcore/LICENSE)。含该组件的安装包应随附对应源码及许可。
 - [OPRA 数据署名和许可](app/src/main/assets/headphone-opra/NOTICE.txt)。数据单独使用 CC BY-SA 4.0。

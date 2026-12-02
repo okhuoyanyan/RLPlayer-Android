@@ -1025,8 +1025,8 @@ public final class MusicLibrary {
 
     private void scanDirectory(Uri tree, long current, Counter counter) throws IOException {
         var cloud = NetworkMusicSource.cloud(context,tree);
-        if(cloud!=null && !NetworkMusicSource.fullScan(context,cloud.id()) &&
-                scanCloud(tree,cloud,current,counter)) return;
+        boolean quick=cloud!=null && !NetworkMusicSource.fullScan(context,cloud.id());
+        if(quick && NetworkMusicSource.BAIDU.equals(cloud.connection().protocol()) && scanCloud(tree,cloud,current,counter))return;
         String root = DocumentsContract.getTreeDocumentId(tree);
         String pass = UUID.randomUUID().toString();
         ArrayDeque<String> todo = new ArrayDeque<>();
@@ -1055,7 +1055,7 @@ public final class MusicLibrary {
                         Uri uri = DocumentsContract.buildDocumentUriUsingTree(tree, doc);
                         String name = rows.isNull(1) ? "未命名音频" : rows.getString(1);
                         if (name.toLowerCase(Locale.ROOT).endsWith(".cue")) {
-                            cueFiles.add(new CueFile(uri, name));
+                            if(!quick)cueFiles.add(new CueFile(uri, name));
                             counter.visited++;
                         } else {
                             if (CueSheet.siblingAudio(name) && AudioMetadata.candidate(name, mime))
@@ -1080,7 +1080,7 @@ public final class MusicLibrary {
             }
         }
         checkInterrupted();
-        store.getWritableDatabase().delete("source_tracks", "source=? AND scan<>?", new String[]{tree.toString(), pass});
+        if(!quick)store.getWritableDatabase().delete("source_tracks", "source=? AND scan<>?", new String[]{tree.toString(), pass});
     }
 
     private static Map<String, String> directoryCovers(Cursor rows) {

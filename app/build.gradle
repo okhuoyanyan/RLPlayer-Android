@@ -13,8 +13,8 @@ android {
         applicationId 'org.rlplayer.android'
         minSdk 26
         targetSdk 35
-        versionCode 52
-        versionName '0.7.1-dev'
+        versionCode 53
+        versionName '0.7.2-dev'
         manifestPlaceholders = [playerLabel: 'RLPlayer']
         testInstrumentationRunner 'org.rlplayer.android.DeviceChecks'
 
@@ -33,6 +33,9 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+
+    sourceSets.main.jniLibs.srcDir(rootProject.file('.tools/rlcloud/jniLibs'))
+    sourceSets.main.assets.srcDir(rootProject.file('.tools/rlcloud/assets'))
 
     externalNativeBuild {
         cmake {

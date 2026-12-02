@@ -18,6 +18,14 @@ jobs:
       - name: Install pinned Android tools on the runner
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.0.12077973' 'cmake;3.22.1'
+      - uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00 # v6.0.0
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - name: Build OpenList module from source
+        env:
+          GOPROXY: https://proxy.golang.org
+        run: python3 -B tools/build_openlist.py
       - name: Build ARM64 debug, device tests and unsigned release
         run: |
           ./gradlew --no-daemon -PrlpSandbox=true :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease

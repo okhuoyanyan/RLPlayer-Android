@@ -53,11 +53,13 @@ final class NetworkMusicSource {
                 case SMB -> new SmbMusicTransport(this);
                 case WEBDAV -> new WebDavMusicTransport(this);
                 case BAIDU -> new BaiduMusicTransport(context, this, MediaHttp.CLIENT);
+                case OpenListTransport.CLOUD -> new OpenListTransport(context,this);
                 case EMBY, SUBSONIC -> new ServerMusicTransport(this, MediaHttp.CLIENT);
                 default -> throw invalidAddress();
             };
         }
         boolean musicServer() { return EMBY.equals(protocol) || SUBSONIC.equals(protocol); }
+        boolean cloud() {return BAIDU.equals(protocol) || OpenListTransport.CLOUD.equals(protocol);}
         String display(String name) {
             return musicServer() ? ServerMusicTransport.display(name) : name;
         }
@@ -68,6 +70,7 @@ final class NetworkMusicSource {
     record Saved(String id, Connection connection, List<String> path) {
         String label() {
             if (!path.isEmpty()) return connection.display(path.get(path.size() - 1));
+            if (OpenListTransport.CLOUD.equals(connection.protocol())) return connection.domain();
             if (BAIDU.equals(connection.protocol()) || connection.musicServer()) return connection.protocol();
             String pathname = connection.endpoint().getPath();
             if (pathname != null && !pathname.equals("/") && !pathname.isEmpty()) {
@@ -76,7 +79,10 @@ final class NetworkMusicSource {
             }
             return connection.endpoint().getHost();
         }
-        String server() { return connection.protocol() + " · " + connection.endpoint().getHost(); }
+        String server() {
+            String name=OpenListTransport.CLOUD.equals(connection.protocol())?connection.domain():connection.protocol();
+            return name + " · " + connection.endpoint().getHost();
+        }
     }
 
     record Location(String id, List<String> path) {}
@@ -101,7 +107,7 @@ final class NetworkMusicSource {
             String ascii = uri.toASCIIString();
             URI endpoint = URI.create(scheme + ascii.substring(ascii.indexOf(':')) + (ascii.endsWith("/") ? "" : "/"));
             if (BAIDU.equals(protocol) && !BaiduMusicTransport.ORIGIN.equals(endpoint.toString())) throw invalidAddress();
-            Connection result = new Connection(protocol, endpoint, (SMB.equals(protocol) || EMBY.equals(protocol))
+            Connection result = new Connection(protocol, endpoint, (SMB.equals(protocol) || EMBY.equals(protocol) || OpenListTransport.CLOUD.equals(protocol))
                     ? domain.trim() : "", user.trim(), password);
             if (result.musicServer() && scheme.equals("http") && !MediaHttp.local(endpoint.getHost()))
                 throw MediaHttp.fail("公网服务器请使用 HTTPS。局域网可直接填写内网 IP 地址。");
@@ -126,7 +132,7 @@ final class NetworkMusicSource {
         if(!owns(context,uri))return null;
         try {
             var source=read(context,location(uri).id());
-            return BAIDU.equals(source.connection().protocol())?source:null;
+            return source.connection().cloud()?source:null;
         }catch(IOException | IllegalArgumentException missing){return null;}
     }
 
@@ -167,7 +173,7 @@ final class NetworkMusicSource {
     }
 
     static synchronized Saved remember(Context context, Connection connection, List<String> path) throws IOException {
-        connection = BaiduMusicTransport.latest(connection);
+        connection = OpenListTransport.latest(BaiduMusicTransport.latest(connection));
         if (path.stream().anyMatch(name -> !validName(name))) throw invalidAddress();
         SharedPreferences preferences = preferences(context);
         for (String id : preferences.getAll().keySet()) {
@@ -237,6 +243,7 @@ final class NetworkMusicSource {
         Saved removed = OPEN.remove(id);
         if (removed != null) {
             BaiduMusicTransport.forget(removed.connection());
+            OpenListTransport.forget(removed.connection());
             ServerMusicTransport.forget(removed.connection());
         }
         CloudAudioBuffer.forget(id);

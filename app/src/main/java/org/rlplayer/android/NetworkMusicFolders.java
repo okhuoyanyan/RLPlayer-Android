@@ -32,6 +32,8 @@ final class NetworkMusicFolders implements AutoCloseable {
     void choose() {
         PlayerSheet sheet = new PlayerSheet(host, UiStrings.t("添加网络目录"));
         sheet.option(NetworkMusicSource.BAIDU, UiStrings.t("通过 OpenList 在本机授权，不需要电脑"), false, this::baidu);
+        sheet.option(UiStrings.t("其他网盘"),UiStrings.t("网盘官方接口或自建 OpenList"),false,
+                ()->new OpenListLogin(host,this).choose());
         for(String protocol:new String[]{NetworkMusicSource.EMBY,NetworkMusicSource.SUBSONIC})
             sheet.option(protocol, UiStrings.t("连接音乐服务器，播放原始文件"), false, () -> form(protocol));
         sheet.option(NetworkMusicSource.SMB, UiStrings.t("连接 Windows 或 NAS 的共享文件夹"), false, () -> form(NetworkMusicSource.SMB));
@@ -75,12 +77,12 @@ final class NetworkMusicFolders implements AutoCloseable {
 
     private record Root(NetworkMusicSource.Connection account,List<NetworkMusicTransport.Entry> items) {}
 
-    private void connect(PlayerSheet sheet,TextView status,Callable<NetworkMusicSource.Connection> login){
+    void connect(PlayerSheet sheet,TextView status,Callable<NetworkMusicSource.Connection> login){
         submit(sheet,()->{
             var account=login.call();
             var items=children(account,Collections.emptyList());
             if(account.musicServer())NetworkMusicSource.rotate(host,account);
-            return new Root(account,items);
+            return new Root(OpenListTransport.latest(account),items);
         },root->browse(root.account(),root.items()),failure->status.setText(connectionError(failure)));
     }
 
@@ -171,7 +173,21 @@ final class NetworkMusicFolders implements AutoCloseable {
             sheet.body.removeAllViews();
             status.setText("");
             location(path);
-            if(NetworkMusicSource.BAIDU.equals(connection.protocol()))
+            if(path.isEmpty() && NetworkMusicSource.EMBY.equals(connection.protocol())) {
+                sheet.keepOpenOption(UiStrings.t("选择 Emby 音乐库"),"",false,()->{
+                    pending(path,UiStrings.t("正在读取网络目录…"));
+                    submit(sheet,()->new ServerMusicTransport(connection,MediaHttp.CLIENT).libraries(),views->{
+                        restore(views.isEmpty()?UiStrings.t("该账号没有独立音乐库，可直接选择专辑"):"");
+                        if(views.isEmpty())return;
+                        String[] labels=new String[views.size()];
+                        for(int i=0;i<labels.length;i++)labels[i]=connection.display(views.get(i).name());
+                        host.dialog().setTitle(UiStrings.t("选择 Emby 音乐库")).setItems(labels,(d,i)->{
+                            if(visible==sheet)open(Collections.singletonList(views.get(i).name()));
+                        }).show();
+                    },ex->restore(connectionError(ex)));
+                });
+            }
+            if(connection.cloud())
                 host.hint(sheet.body,UiStrings.t("快速入库按目录和文件名添加歌曲，保留旧曲目。完整扫描会读取标签、分轨与封面，并核对已移走的歌曲。"));
             if (!path.isEmpty())
                 sheet.keepOpenOption(UiStrings.t("上一级"), "", false, () -> open(path.subList(0, path.size() - 1)));
@@ -262,14 +278,15 @@ final class NetworkMusicFolders implements AutoCloseable {
             present(progress);
             connect(progress,status,()->NetworkMusicSource.read(host,source.id()).connection());
         });
-        if(NetworkMusicSource.BAIDU.equals(source.connection().protocol())){
+        if(source.connection().cloud()){
             boolean full=NetworkMusicSource.fullScan(host,source.id());
             sheet.option(UiStrings.t(full?"切回快速扫描":"开启完整扫描"),
                     UiStrings.t("完整扫描会为每首歌读取标签和封面，建议在 Wi-Fi 下使用"),false,()->{
                 host.getSharedPreferences("cloud-options",0).edit().putBoolean(source.id(),!full).apply();
                 host.library().scanNetworkDirectory(source.id());host.navigate(MainActivity.LIBRARY);
             });
-            sheet.option(UiStrings.t("重新授权百度网盘"),"",false,this::baidu);
+            if(NetworkMusicSource.BAIDU.equals(source.connection().protocol()))
+                sheet.option(UiStrings.t("重新授权百度网盘"),"",false,this::baidu);
         }
         else if(source.connection().musicServer())
             sheet.option(UiStrings.t("重新登录音乐服务器"),"",false,()->form(source.connection().protocol()));
@@ -288,7 +305,7 @@ final class NetworkMusicFolders implements AutoCloseable {
                             if (removed) saved();
                             else host.toast(UiStrings.t("无法移除网络目录"));
                         })));
-        if (NetworkMusicSource.BAIDU.equals(source.connection().protocol()) || source.connection().musicServer())
+        if (source.connection().cloud() || source.connection().musicServer())
             sheet.option(UiStrings.t("退出此账号"),UiStrings.t("移除该账号关联的全部本机目录和缓存"),false,()->signOut(source));
         present(sheet);
     }
@@ -321,7 +338,7 @@ final class NetworkMusicFolders implements AutoCloseable {
                 : UiStrings.t("无法读取网络目录，请检查连接");
     }
 
-    private void present(PlayerSheet sheet) {
+    void present(PlayerSheet sheet) {
         if (visible != null) visible.dismiss();
         visible = sheet;
         sheet.onDismiss(() -> {

@@ -24,10 +24,109 @@ final class AccountChecks {
         MainActivity activity=(MainActivity)test.startActivitySync(new Intent(context,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         try{
             await(()->activity.outputService()!=null&&!activity.library().scanState().running,"service");
+            if(port.startsWith("live-"))return realServer(test,activity,port);
+            if(port.startsWith("openlist-")) {
+                openList(test,activity,port.substring(9));
+                return "QA_ACCOUNTS_PASS OpenList native drivers enumerated, fixture login/rotation, Unicode directory, online play/seek, offline play/seek and logout";
+            }
             server(test,activity,NetworkMusicSource.EMBY,port);
             server(test,activity,NetworkMusicSource.SUBSONIC,port);
         }finally{test.runOnMainSync(activity::finish);}
         return "QA_ACCOUNTS_PASS baiduMock login/renew/seek/cache/invalid-origin; Emby and Subsonic HTTP fixtures login/error/pages/twins/cover/seek/online play/cache integrity/offline play/removal";
+    }
+    private static String realServer(Instrumentation test,MainActivity host,String spec)throws Exception{
+        String[] args=spec.split("-");
+        boolean emby=args[1].equals("emby");
+        String endpoint="http://127.0.0.1:"+Integer.parseInt(args[2])+"/";
+        String protocol=emby?NetworkMusicSource.EMBY:NetworkMusicSource.SUBSONIC;
+        java.io.File pipe=new java.io.File(host.getCacheDir(),"rl-server-input");
+        require(android.system.OsConstants.S_ISFIFO(android.system.Os.lstat(pipe.getPath()).st_mode),"pipe");
+        String password;
+        try(var input=new java.io.FileInputStream(pipe)){
+            password=new String(MediaHttp.bounded(input,128),java.nio.charset.StandardCharsets.UTF_8);
+        }
+        require(password.length()>=24,"temporary login");
+        try{ServerMusicTransport.login(NetworkMusicSource.connection(protocol,endpoint,"","qa","wrong"),MediaHttp.CLIENT);
+            throw new AssertionError("wrong login accepted");}
+        catch(IOException expected){}
+        var account=ServerMusicTransport.login(NetworkMusicSource.connection(protocol,endpoint,"","qa",password),MediaHttp.CLIENT);
+        var path=new java.util.ArrayList<String>();
+        try(var api=(ServerMusicTransport)account.connect(host)){
+            if(emby){
+                var views=api.libraries();
+                require(!views.isEmpty(),"no music library");
+                path.add(views.get(0).name());
+            }
+            var albums=api.list(path);
+            LiveCloudChecks.log(test,protocol+" albums="+albums.size());
+            require(albums.size()==251,"pagination");
+            path.add(albums.stream().filter(x->account.display(x.name()).contains("测试专辑")).findFirst()
+                    .orElseThrow(IllegalStateException::new).name());
+        }
+        var src=NetworkMusicSource.remember(host,account,path);
+        var lib=host.library();
+        try{
+            test.runOnMainSync(()->lib.scanNetworkDirectory(src.id()));
+            await(()->!lib.scanState().running&&lib.hasTracks(),"real scan");
+            var tracks=lib.tracks();
+            require(tracks.size()==2,"song count "+tracks.size());
+            var song=tracks.get(0);
+            require(!song.id.equals(tracks.get(1).id) && song.title.equals(tracks.get(1).title),"same titles");
+            require(song.artwork!=null,"cover");
+            LiveCloudChecks.log(test,"reported ms="+song.durationMs+" rate="+song.sampleRate);
+            var remotePath=NetworkMusicProvider.path(src,NetworkMusicSource.location(song.uri));
+            var drops=new AtomicInteger();
+            var recovery=MediaHttp.CLIENT.newBuilder().addInterceptor(chain->{
+                if(chain.request().header("Range")!=null&&drops.getAndIncrement()==1)throw new IOException("QA connection drop");
+                return chain.proceed(chain.request());
+            }).build();
+            try(var api=new ServerMusicTransport(account,recovery);var r=api.open(remotePath)){
+                byte[] b=new byte[4096];
+                require(r.read(0,b,b.length)==b.length,"header");
+                require(r.read(r.size()-b.length,b,b.length)==b.length&&drops.get()>=3,"reconnect");
+                LiveCloudChecks.log(test,"original size="+r.size()+" range requests="+drops.get());
+            }
+            play(test,host,song);
+            OfflineMusic.fetch(host,song.uri,(a,b)->{});
+            OfflineMusic.setCacheOnly(host,src.id(),true);
+            play(test,host,song);
+        }finally{
+            test.runOnMainSync(()->{host.outputService().clearQueue();lib.removeNetworkDirectory(src.id(),ok->{});});
+            await(()->!NetworkMusicSource.exists(host,src.id())&&!lib.hasTracks(),"logout");
+        }
+        return "LIVE_SERVER_PASS "+protocol+" wrong login, pages, cover, duplicate title, interrupted range, playback/seek, offline, logout";
+    }
+
+    private static void openList(Instrumentation test,MainActivity host,String port)throws Exception{
+        require(OpenListBridge.available,"missing native bridge");
+        String names=OpenListTransport.result(OpenListBridge.names()).getJSONArray("drivers").toString();
+        for(var v:OpenListTransport.vendors)if(!v.driver().isEmpty())require(names.contains(v.driver()),"driver "+v.id());
+        var vendor=OpenListTransport.vendor("aliyun");
+        var form=new JSONObject().put("url","http://127.0.0.1:"+Integer.parseInt(port))
+                .put("username","test").put("password","fixture");
+        var con=OpenListTransport.account(vendor,2,"QA","/音乐",form);
+        try(var t=con.connect(host)){
+            require(t.list(Collections.emptyList()).get(0).name().equals("云端🎧.wav"),"Unicode");
+        }
+        var root=NetworkMusicSource.remember(host,con,Collections.emptyList());
+        var lib=host.library();
+        try{
+            var data=new JSONObject(root.connection().password()).getJSONObject("addition");
+            require(!data.has("password") && "synthetic".equals(data.optString("token")),"discard original login");
+            OpenListTransport.forget(con);
+            test.runOnMainSync(()->lib.scanNetworkDirectory(root.id()));
+            await(()->!lib.scanState().running && lib.hasTracks(),"index");
+            var song=lib.tracks().get(0);
+            require(song.sourceName.equals("云端🎧.wav"),"index name");
+            play(test,host,song);
+            OfflineMusic.fetch(host,song.uri,(n,l)->{});
+            require(OfflineMusic.saved(host,song.uri).length()==44+44100*6*4,"length");
+            OfflineMusic.setCacheOnly(host,root.id(),true);
+            play(test,host,song);
+        }finally{
+            test.runOnMainSync(()->{host.outputService().clearQueue();lib.removeNetworkDirectory(root.id(),ok->{});});
+            await(()->!NetworkMusicSource.exists(host,root.id())&&!lib.hasTracks(),"logout");
+        }
     }
     private static void server(Instrumentation test, MainActivity host,String protocol,String port)throws Exception{
         String endpoint="http://127.0.0.1:"+Integer.parseInt(port)+"/";
@@ -36,14 +135,20 @@ final class AccountChecks {
         catch(NetworkMusicTransport.TransportFailure expected){}
         var account=ServerMusicTransport.login(NetworkMusicSource.connection(protocol,endpoint,"","test","fixture"),MediaHttp.CLIENT);
         var lib=host.library();var player=host.outputService();
-        String folder;
+        java.util.List<String> selected=new java.util.ArrayList<>();
         try(var t=account.connect(host)){
-            var albums=t.list(Collections.emptyList());
+            if(protocol.equals(NetworkMusicSource.EMBY)){
+                var views=((ServerMusicTransport)t).libraries();
+                require(views.size()==1,"music libraries");
+                selected.add(views.get(0).name());
+            }
+            var albums=t.list(selected);
             require(albums.size()==251,"pagination");
-            folder=albums.get(250).name();
+            String folder=albums.get(250).name();
             require(account.display(folder).contains("测试专辑"),"Unicode");
+            selected.add(folder);
         }
-        var root=NetworkMusicSource.remember(host,account,Collections.singletonList(folder));
+        var root=NetworkMusicSource.remember(host,account,selected);
         try{
             test.runOnMainSync(()->lib.scanNetworkDirectory(root.id()));
             await(()->!lib.scanState().running&&lib.tracks().size()>=2,"scan");

@@ -134,7 +134,27 @@ final class ServerMusicTransport implements NetworkMusicTransport {
     private void cover(List<Entry> entries,String image)throws IOException{
         if(!image.isEmpty())entries.add(new Entry(name(image,"cover.jpg"),false,-1,0));
     }
+    // Prefix cannot occur in a normal safeId. Preserve all older album-only paths.
+    private static final String VIEW="~";
+    List<Entry> libraries()throws IOException{
+        if(!emby)throw new IOException();
+        var items=data("Users/"+safeId(account.user())+"/Views").optJSONArray("Items");
+        List<Entry> result=new ArrayList<>();
+        for(int i=0;items!=null && i<items.length();i++){
+            var row=items.optJSONObject(i);
+            if(row!=null && "music".equalsIgnoreCase(row.optString("CollectionType")))
+                result.add(new Entry(VIEW+name(required(row,"Id"),required(row,"Name")),true,-1,0));
+        }
+        return result;
+    }
+    private boolean hasView(List<String> p){return emby && !p.isEmpty() && p.get(0).startsWith(VIEW);}
+
     public List<Entry> list(List<String> path)throws IOException{
+        String view=null;
+        if(hasView(path)){
+            view=id(path.get(0).substring(1));
+            path=path.subList(1,path.size());
+        }
         boolean albums=path.isEmpty();
         if(path.size()>1)throw new IOException();
         List<Entry> out=new ArrayList<>();Set<String> seen=new HashSet<>();
@@ -148,6 +168,7 @@ final class ServerMusicTransport implements NetworkMusicTransport {
                         "Fields","Path,MediaSources,MediaStreams","SortBy","SortName","SortOrder","Ascending",
                         "StartIndex",""+start,"Limit",""+PAGE));
                 if(!albums){args.add("ParentId");args.add(id(path.get(0)));}
+                else if(view!=null){args.add("ParentId");args.add(view);}
                 JSONObject data=data(method,args.toArray(new String[0]));
                 items=data.optJSONArray("Items");total=data.optInt("TotalRecordCount",-1);
                 if(!albums && start==0)cover(out,id(path.get(0)));
@@ -173,6 +194,10 @@ final class ServerMusicTransport implements NetworkMusicTransport {
         throw fail("曲库太大，请选择单张专辑");
     }
     public Entry stat(List<String> p)throws IOException{
+        if(hasView(p)){
+            if(p.size()==1)return new Entry(p.get(0),true,-1,0);
+            p=p.subList(1,p.size());
+        }
         if(p.isEmpty() || p.size()>2)throw new IOException();
         String leaf=p.get(p.size()-1);
         Item row=cache.get(new Key(account,leaf));
@@ -199,6 +224,7 @@ final class ServerMusicTransport implements NetworkMusicTransport {
         return m;
     }
     public Reader open(List<String> path)throws IOException{
+        if(hasView(path))path=path.subList(1,path.size());
         if(path.size()!=2)throw new IOException();
         String name=path.get(1),id=id(name);
         if(!display(name).equals("cover.jpg")){
