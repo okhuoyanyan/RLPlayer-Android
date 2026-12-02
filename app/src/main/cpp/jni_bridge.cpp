@@ -161,9 +161,11 @@ static jstring render_advanced(JNIEnv* env, jint input_fd,
         effects.headphone_preamp_db = headphone_preamp;
         effects.peq_preamp_db = peq_preamp;
         if (tuning) {
-            if (env->GetArrayLength(tuning) != 9) throw std::invalid_argument("音乐台参数不完整");
-            double p[9];
-            env->GetDoubleArrayRegion(tuning, 0, 9, p);
+            const int n=env->GetArrayLength(tuning);
+            if (n!=9&&n!=11) throw std::invalid_argument("音乐台参数不完整");
+            double p[11]{};
+            env->GetDoubleArrayRegion(tuning, 0, n, p);
+            effects.atten_db=p[9]; effects.transition=p[10];
             if (env->ExceptionCheck()) return nullptr;
             if ((p[3] != 0 && p[3] != 1) || (p[4] != 0 && p[4] != 1)
                 || (p[5] != 0 && p[5] != 1 && p[5] != 2)) throw std::invalid_argument("未知音效模式");
@@ -779,4 +781,18 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_org_rlplayer_android_NativeDsp_inspectHeadphoneIr(JNIEnv* env, jclass, jint fd) {
     try { return env->NewStringUTF(rlplayer::android::inspect_headphone_ir(fd).c_str()); }
     catch (const std::exception& e) { rlplayer::android::throw_java_io(env, e.what()); return nullptr; }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_rlplayer_android_NativeDsp_measureFir(JNIEnv* env, jclass, jint in, jint out, jstring preset,
+        jint taps, jint stages, jdouble mix, jdouble atten, jdouble transition) {
+    try {
+        const JniString name(env,preset);
+        if(env->ExceptionCheck())return nullptr;
+        auto s=rlplayer::android::measure_fir(in,out,name.get(),taps,stages,mix,atten,transition);
+        return env->NewStringUTF(s.c_str());
+    } catch (const std::exception& error) {
+        rlplayer::android::throw_java_io(env,error.what());
+        return nullptr;
+    }
 }

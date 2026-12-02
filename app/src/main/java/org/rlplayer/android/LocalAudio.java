@@ -1317,7 +1317,7 @@ final class LocalAudio {
                 effects.optDouble("volumeDb", 0), effects.optBoolean("loudness") ? 1 : 0,
                 effects.optBoolean("isp") ? 1 : 0, effects.optDouble("cleanup", 0),
                 effects.optDouble("noiseFloor", -101.1), effects.optDouble("noiseStrength", .5),
-                effects.optDouble("noiseMax", 6) };
+                effects.optDouble("noiseMax", 6),effects.optDouble("firAtten",0),effects.optDouble("firTransition",0) };
         try (ParcelFileDescriptor ir = HeadphoneIr.open(playbackContext, effects)) {
             return NativeDsp.renderWithTypedEq(in, out, rate, monitorRate,
                     dsdMultiple, dsdMultiple != 0 ? StudioBank.dsdPreset(effects) : preset,

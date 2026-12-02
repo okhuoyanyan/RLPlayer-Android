@@ -386,23 +386,55 @@ final class StudioScreen {
         return UiStrings.t("标准 DSD · 五阶");
     }
     private static String sdmDitherName(String code) {
+        if(code.startsWith("custom:")) return "手动";
         return "off".equals(code) ? UiStrings.t("关闭") : "light".equals(code) ? UiStrings.t("轻度") : UiStrings.t("自动");
     }
     private void chooseSdmShape(StudioBank config) {
         PlayerSheet menu = new PlayerSheet(activity, UiStrings.t("SDM 调制器 / 噪声整形"));
         for (String code : NativeDsp.supportedSdmModulatorNames(config.dsdMultiple)) {
             menu.option(modulatorName(code), "", code.equals(config.effects.optString("sdmModulator", "dsd5")),
-                    () -> saveEffect(config, "sdmModulator", code));
+                    () -> {
+                        String d=config.effects.optString("sdmDither");
+                        if(code.startsWith("ec") && d.startsWith("custom:") && !d.startsWith("custom:100000:"))
+                            activity.toast("EC 自动决定拐点，请先恢复默认拐点");
+                        else saveEffect(config,"sdmModulator",code);
+                    });
         }
         menu.present();
     }
     private void chooseSdmDither(StudioBank config) {
         PlayerSheet menu = new PlayerSheet(activity, UiStrings.t("调制器抖动"));
+        menu.option("手动设置拐点与抖动", "选其他档位将恢复默认拐点",
+                config.effects.optString("sdmDither").startsWith("custom:"), () -> editModulation(config));
         for (String code : new String[] {"auto", "off", "light"}) {
             menu.option(sdmDitherName(code), "", code.equals(config.effects.optString("sdmDither", "auto")),
                     () -> saveEffect(config, "sdmDither", code));
         }
         menu.present();
+    }
+    private void editModulation(StudioBank c) {
+        String mode=c.effects.optString("sdmDither","auto");
+        double khz=100,lsb="off".equals(mode)?0:"light".equals(mode)?.00025:.0005;
+        String[] parts=mode.split(":");
+        if(parts.length==3)try {
+            khz=Integer.parseInt(parts[1])/1000.0;
+            lsb=Integer.parseInt(parts[2])/1000000.0;
+        }catch(NumberFormatException ignored){}
+        LinearLayout body=editor(activity.ui());
+        boolean ec=c.effects.optString("sdmModulator").startsWith("ec");
+        EditText corner=ec?null:numberField(body,"噪声整形拐点 · 100–200 kHz",khz);
+        if(ec)body.addView(activity.ui().label("EC 自动设计拐点。",13,activity.ui().muted,false));
+        EditText noise=numberField(body,"抖动 · 0–0.001 LSB，保留 6 位小数",lsb);
+        PlayerDialog d=activity.dialog().setTitle("DSD 调制参数").setView(body).setNegativeButton("取消",null)
+                .setPositiveButton("保存",null).create();
+        d.setOnShowListener(v->d.getButton(PlayerDialog.BUTTON_POSITIVE).setOnClickListener(w->{
+            Double a=ec?Double.valueOf(100):number(corner,100,200,false);
+            Double b=number(noise,0,.001,false);
+            if(a==null||b==null)return;
+            d.dismiss();
+            saveEffect(c,"sdmDither","custom:"+Math.round(a*1000)+":"+Math.round(b*1000000));
+        }));
+        d.show();
     }
     private void saveEffect(StudioBank config, String key, Object value) {
         JSONObject next = copy(config);
@@ -602,6 +634,8 @@ final class StudioScreen {
             sheet.option(UiStrings.t("响度一致（ReplayGain）"), replayGainLabel(ReplayGain.mode(c.effects)), false,
                     () -> chooseReplayGain(c));
             if (c.multiplier > 1) {
+                sheet.option("阻带与过渡带","调节 PCM 滤波器设计目标",false,()->editFilter(c));
+                sheet.option("测量滤波曲线","实际系数 · 频响与群延迟",false,()->FirChart.show(activity,c,input));
                 sheet.option(UiStrings.t("滤波抽头"),
                         c.effects.optInt("taps") == 0 ? UiStrings.t("自动") : String.valueOf(c.effects.optInt("taps")), false,
                         () -> editTaps(c));
@@ -782,6 +816,23 @@ final class StudioScreen {
         }
     }
 
+    private void editFilter(StudioBank c) {
+        LinearLayout body=editor(activity.ui());
+        body.addView(activity.ui().label("留空恢复预设。目标能否达到取决于窗函数与抽头数，请查看测量曲线。",13,activity.ui().muted,false));
+        EditText atten=numberField(body,"阻带衰减 · 60–240 dB",c.effects.optDouble("firAtten",Double.NaN));
+        EditText trans=numberField(body,"过渡带 · 0.5–30%",100*c.effects.optDouble("firTransition",Double.NaN));
+        PlayerDialog d=activity.dialog().setTitle("滤波器细调").setView(body).setNegativeButton("取消",null)
+                .setPositiveButton("保存",null).create();
+        d.setOnShowListener(v->d.getButton(PlayerDialog.BUTTON_POSITIVE).setOnClickListener(w->{
+            Double a=number(atten,60,240,true),b=number(trans,.5,30,true);
+            if(a==null||b==null)return;
+            JSONObject e=copy(c);
+            if(a==0)e.remove("firAtten");else put(e,"firAtten",a);
+            if(b==0)e.remove("firTransition");else put(e,"firTransition",b/100);
+            d.dismiss();activity.saveBank(c.withPcm(c.multiplier,c.preset,e));
+        }));
+        d.show();
+    }
     private void editTaps(StudioBank config) {
         PlayerUi ui = activity.ui();
         LinearLayout body = editor(ui);
@@ -862,7 +913,7 @@ final class StudioScreen {
         String preset = Arrays.asList(available).contains(config.preset) ? config.preset : available[0];
         JSONObject effects = copy(config);
         if (config.multiplier != factor || !preset.equals(config.preset)) effects.remove("phaseMix");
-        if (factor == 1) effects.remove("taps");
+        if (factor == 1) {effects.remove("taps");effects.remove("firAtten");effects.remove("firTransition");}
         if (factor < 8 && effects.optInt("twoStage") == 2) effects.remove("twoStage");
         activity.saveBank(config.withPcm(factor, preset, effects));
     }

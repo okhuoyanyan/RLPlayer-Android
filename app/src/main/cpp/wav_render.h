@@ -19,6 +19,7 @@ struct Effects {
     std::string crossfeed = "off";
     std::vector<EqBand> eq;
     double phase_mix = -1.0;
+    double atten_db=0, transition=0;
     unsigned output_bits = 0;
     unsigned valid_bits = 0;
     std::string shaper = "none";
@@ -58,6 +59,7 @@ std::vector<const char*> supported_preset_names_for_rates(uint32_t input_rate, u
 std::vector<const char*> exact_preset_names_for_rates(uint32_t input_rate, uint32_t output_rate);
 std::vector<double> supported_phase_values(uint32_t input_rate, uint32_t output_rate, std::string_view preset);
 std::vector<const char*> supported_pcm_shapers(unsigned effective_bits);
+std::string measure_fir(unsigned in, unsigned out, std::string_view name, unsigned taps, unsigned stages, double mix, double atten, double transition);
 std::string pcm_filter_info(uint32_t input_rate, uint32_t output_rate, unsigned channels,
                             unsigned input_bits, std::string_view preset, unsigned taps, unsigned stages = 0);
 struct StreamPcmInput {

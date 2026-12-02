@@ -16,6 +16,8 @@
 #include <future>
 #include <mutex>
 #include <numeric>
+#include <charconv>
+#include "dsp/fft.h"
 #include <stdexcept>
 #include <sys/stat.h>
 
@@ -1017,6 +1019,8 @@ std::vector<const char*> supported_pcm_shapers(unsigned effective_bits) {
     return names;
 }
 
+#include "fir_measure.inc"
+
 std::string pcm_filter_info(uint32_t input_rate, uint32_t output_rate, unsigned channels,
                             unsigned input_bits, std::string_view preset, unsigned taps, unsigned stages) {
     validate_taps(taps);
@@ -1272,7 +1276,7 @@ std::string render_wav(int input_fd, int output_fd, uint32_t output_rate,
                 throw std::invalid_argument("当前采样率和滤波器组合未开放该混合相位值");
         }
         config.designPhaseMix = effects.phase_mix;
-        taps_facts = configure_filter(config, *filter, wav.rate, output_rate, wav.channels, effects.taps, effects.stages);
+        taps_facts = configure_filter(config, tuned_filter(*filter, effects.atten_db,effects.transition), wav.rate, output_rate, wav.channels, effects.taps, effects.stages);
     }
     const auto fir_end = planned_end(taps_facts.plan, output_rate);
     const double crossfeed_tail = config.crossfeed.enabled
@@ -1728,7 +1732,8 @@ DsdModulation dsd_modulation(const Effects& effects, uint32_t rate, unsigned mul
     const auto& selected_dither = effects.sdm_dither;
     const bool off = selected_dither == "off";
     const bool light = selected_dither == "light";
-    if (!off && !light && !selected_dither.empty() && selected_dither != "auto")
+    const bool custom = selected_dither.starts_with("custom:");
+    if (!custom && !off && !light && !selected_dither.empty() && selected_dither != "auto")
         throw std::invalid_argument("未知的 DSD 调制器抖动选项");
     rta::dsp::SdmConfig sdm;
     sdm.fs = rate;
@@ -1739,14 +1744,28 @@ DsdModulation dsd_modulation(const Effects& effects, uint32_t rate, unsigned mul
     sdm.cutoffHz = 100000;
     sdm.oobGainDb = 5;
     sdm.ditherLsb = off ? 0.0 : light ? .00025 : .0005;
-    return {ec ? order == 7 ? "ec7" : "ec5" : "dsd5", off ? "off" : light ? "light" : "auto", sdm};
+    if (custom) {
+        const char *start=selected_dither.data()+7, *end=selected_dither.data()+selected_dither.size();
+        int hz=0, micros=0;
+        auto c=std::from_chars(start,end,hz);
+        if(c.ec!=std::errc{}||c.ptr==end||*c.ptr!=':')throw std::invalid_argument("拐点格式错误");
+        auto d=std::from_chars(c.ptr+1,end,micros);
+        if(d.ec!=std::errc{}||d.ptr!=end||micros<0||micros>1000||hz<100000||hz>200000)
+            throw std::invalid_argument("拐点限 100–200 kHz，抖动限 0–0.001 LSB");
+        if(ec&&hz!=100000)throw std::invalid_argument("EC 自动设计噪声整形，请先恢复默认拐点");
+        sdm.cutoffHz=hz;
+        sdm.ditherLsb=micros*1e-6;
+    }
+    rta::dsp::validate_one_bit_sdm_corner(sdm.family,false,sdm.cutoffHz);
+    return {ec ? order == 7 ? "ec7" : "ec5" : "dsd5", custom ? "custom" : off ? "off" : light ? "light" : "auto", sdm};
 }
 
 std::string dsd_modulation_fields(const DsdModulation& modulation, int order) {
     return "\"modulator\":\"" + std::string(rta::dsp::modulator_family_name(modulation.config.family)) +
         "\",\"sdmModulator\":\"" + modulation.name + "\",\"effectiveOrder\":" + std::to_string(order) +
         ",\"sdmDither\":\"" + modulation.dither + "\",\"sdmDitherLsb\":" +
-        std::to_string(modulation.config.ditherLsb);
+        std::to_string(modulation.config.ditherLsb) + ",\"sdmCornerHz\":" +
+        (modulation.config.family==rta::dsp::ModulatorFamily::Ec ? "null":std::to_string(modulation.config.cutoffHz));
 }
 
 DsdGain measure_dsd_gain(int fd, const WavFormat& wav, const rta::engine::PipelineConfig& config,
@@ -2769,6 +2788,7 @@ std::string transcode_dsd(int input_fd, int output_fd, unsigned multiple, const 
     config.modFamily = modulation.config.family;
     config.modOrder = modulation.config.order;
     config.modDitherLsb = modulation.config.ditherLsb;
+    config.modCutoffHz = modulation.config.cutoffHz;
     config.modOobGainDb = modulation.config.oobGainDb;
     // Keep the callback state and CL queue alive until the converter joins its worker.
     struct AdaptiveInterpolation {

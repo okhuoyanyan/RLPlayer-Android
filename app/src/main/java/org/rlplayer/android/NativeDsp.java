@@ -44,6 +44,8 @@ final class NativeDsp {
     static native String sdmFilterInfo(int inputRate, int multiple, int channels, int bits, String preset) throws IOException;
     static native String sdmFilterInfoWithStages(int inputRate, int multiple, int channels, int bits,
             String preset, int twoStage) throws IOException;
+    static native String measureFir(int in, int out, String preset, int taps, int stages,
+            double mix, double atten, double transition) throws IOException;
     static native String pcmFilterInfoWithStages(int inputRate, int outputRate, int channels, int bits,
             String preset, int taps, int twoStage) throws IOException;
     static native int supportedDsdExportMask(int sourceRate, int channels);
