@@ -149,7 +149,7 @@ public final class DeviceChecks extends Instrumentation {
                 finish(Activity.RESULT_OK,outcome);return;
             }
             if (arguments != null && arguments.containsKey("capture")) {
-                outcome.putString("stream","\n"+CaptureChecks.run(this)+"\n");
+                outcome.putString("stream","\n"+CaptureChecks.run(this,"wired".equals(arguments.getString("capture")))+"\n");
                 finish(Activity.RESULT_OK,outcome);return;
             }
             if (arguments != null && arguments.containsKey("updater")) {
@@ -162,6 +162,10 @@ public final class DeviceChecks extends Instrumentation {
             }
             if (arguments != null && arguments.containsKey("model")) {
                 outcome.putString("stream","\n"+LocalModelChecks.run(getTargetContext(),arguments.getString("model"))+"\n");
+                finish(Activity.RESULT_OK,outcome);return;
+            }
+            if (arguments != null && arguments.containsKey("dacbank")) {
+                outcome.putString("stream","\n"+DacBankChecks.run(this)+"\n");
                 finish(Activity.RESULT_OK,outcome);return;
             }
             if (arguments != null && arguments.containsKey("personalize")) {

@@ -29,7 +29,22 @@ final class OutputChecks {
         }
 
         Files.write(f.toPath(),wav.array());
-        var mixed=audio.renderStreaming(Uri.fromFile(f),0,"",new JSONObject().put("stereoOnly",true),0,s->{});
+        var multi=audio.renderStreaming(Uri.fromFile(f),0,"",new JSONObject(),0,s->{},0,
+                (hz,ch,bits,sourceRate,level)->new int[]{hz,bits});
+        try{
+            byte[] data=Files.readAllBytes(multi.wav.toPath());
+            check(multi.facts.optInt("channels")==channels&&data.length>=size,"negotiated layout");
+            for(int i=0;i<size;i++)check(wav.array()[68+i]==data[data.length-size+i],"channel order");
+        }finally{multi.wav.delete();}
+        LocalAudio.SinkFormat stereo=(hz,ch,bits,sourceRate,level)->{
+            if(ch!=2)throw new java.io.IOException("two channels only");
+            return new int[]{hz,bits};
+        };
+        try{
+            audio.renderStreaming(Uri.fromFile(f),0,"",new JSONObject().put("playbackMode","bit_perfect"),0,s->{},0,stereo);
+            throw new AssertionError("implicit conversion during bit-perfect USB playback");
+        }catch(java.io.IOException expected){check(expected.getMessage().contains("直通"),"wrong refusal");}
+        var mixed=audio.renderStreaming(Uri.fromFile(f),0,"",new JSONObject(),0,s->{},0,stereo);
         try {
             check(mixed.facts.optInt("channels")==2&&mixed.facts.optInt("originalPcmChannels")==channels,"surround fallback");
             var b=ByteBuffer.wrap(Files.readAllBytes(mixed.wav.toPath())).order(ByteOrder.LITTLE_ENDIAN);
@@ -37,9 +52,9 @@ final class OutputChecks {
             for(int frame=0;frame<=channels;frame++)for(int side=0;side<2;side++){
                 int value=0;
                 for(int k=0;k<width;k++)value|=(b.get(44+(frame*2+side)*width+k)&255)<<((k+4-width)*8);
-                double gain=1/(1+.70710678*(channels==6?2:3));
+                double gain=1/(1+.70710678*(channels==4?1:channels==6?2:3));
                 double want=frame==channels?32767./32768:frame==side?.5*gain:
-                        (frame==2||frame==side+4||frame==side+6)?.5*gain*.70710678:0;
+                        (channels==4?frame==side+2:frame==2||frame==side+4||frame==side+6)?.5*gain*.70710678:0;
                 check(Math.abs(value/2147483648.-want)<.00005,"downmix position "+frame);
             }
         }finally{mixed.wav.delete();}
@@ -76,7 +91,9 @@ final class OutputChecks {
                         &&buf.getShort(2400*16+2*i)==Math.round(12000*Math.pow(10,-.1*i)),"channel "+i);
             }
             var audio=new LocalAudio(c,c.getCacheDir());
-            surround(audio,f,6,0x3f);surround(audio,f,8,0x63f);
+            check(UsbExclusive.supportedOrder(6,0x3f)&&UsbExclusive.supportedOrder(8,0x63f)
+                    &&!UsbExclusive.supportedOrder(6,0)&&!UsbExclusive.supportedOrder(8,0xff),"UAC2 speaker masks");
+            surround(audio,f,4,0x33);surround(audio,f,6,0x3f);surround(audio,f,8,0x63f);
             TuningChecks.wave(f,4800,(i,ch)->.18*Math.sin(Math.PI*i/24));
             for(int rate:new int[]{44100,96000,88200}){
                 var r=audio.render(Uri.fromFile(f),0,"",new JSONObject().put("clockRate",rate));
@@ -103,7 +120,7 @@ final class OutputChecks {
                 var state=LiveCloudChecks.state(t,p);
                 check(!state.playing&&!state.preparing&&!state.error.isEmpty(),"missing device fallback");
             }
-            return "PASS 4 bank bindings incl bypass/DSD, missing system and USB blocked, 5.1/7.1 downmix signals exact, 8 trims + fades, 44.1 / 88.2 / 96 kHz tone & duration, bound speaker AudioTrack 44100 Hz buffer "+s.processingFacts.audioBufferFrames;
+            return "PASS 4 bank bindings incl bypass/DSD, missing system and USB blocked, 4.0/5.1/7.1 full layout and downmix signals exact, 8 trims + fades, 44.1 / 88.2 / 96 kHz tone & duration, bound speaker AudioTrack 44100 Hz buffer "+s.processingFacts.audioBufferFrames;
         }finally{
             t.runOnMainSync(()->{if(host.outputService()!=null)host.outputService().clearQueue();host.finish();});
             System.clearProperty("rlplayer.test.silent");

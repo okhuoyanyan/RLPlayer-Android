@@ -65,6 +65,7 @@ final class PcmTrackOutput implements AutoCloseable {
         policy=new OutputPolicy(options);
     }
     int bufferFrames(){return bufferFrames;}
+    boolean postProcessed(){return !rawDsdOutput()&&(policy.trim||policy.fade!=0);}
     private volatile RoutedAudioDevice route = RoutedAudioDevice.UNKNOWN;
     private volatile AudioTrack activeSink;
     private volatile long writtenFrames, presentedFrames;

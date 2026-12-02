@@ -95,11 +95,17 @@ final class InputCapture {
                     }
                     out.write(block,0,n);frames+=n/stride;
                     if(speaker!=null){
-                        var output=speaker.getRoutedDevice();
-                        if(!headphones(output)||output.getId()!=ear.getId())throw new IOException("监听耳机已离开");
                         quiet(block,n);
-                        speaker.setVolume(test?0:1);
-                        if(speaker.write(block,0,n,AudioTrack.WRITE_NON_BLOCKING)<0)throw new IOException("耳机监听中断");
+                        long deadline=SystemClock.elapsedRealtime()+150;
+                        for(int offset=0;offset<n&&!stop.get();){
+                            var output=speaker.getRoutedDevice();
+                            if(!headphones(output)||output.getId()!=ear.getId())throw new IOException("监听耳机已离开");
+                            if(frames==n/stride && offset==0 && !test)speaker.setVolume(1);
+                            int wrote=speaker.write(block,offset,n-offset,AudioTrack.WRITE_NON_BLOCKING);
+                            if(wrote<0||SystemClock.elapsedRealtime()>deadline)throw new IOException("耳机监听中断");
+                            if(wrote==0)SystemClock.sleep(2);
+                            offset+=wrote;
+                        }
                     }
                 }
                 out.getFD().sync();

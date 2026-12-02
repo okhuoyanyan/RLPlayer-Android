@@ -54,7 +54,7 @@ final class GrowingPcm {
         target.put("engineBits", 1);
         target.put("engineValidBits", 1);
     }
-    boolean streamingDsd, rawDsdWire, networkDsdPcm;
+    boolean streamingDsd, rawDsdWire, networkDsdPcm, preparedSource;
     DspHintSession dspHints; // Set before publishing this plan to playback.
     private long plannedStartFrame;
     private int ringFrames;

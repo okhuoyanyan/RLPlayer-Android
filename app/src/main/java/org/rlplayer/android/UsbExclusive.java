@@ -361,7 +361,7 @@ public final class UsbExclusive {
     }
 
     private static final class Alternate {
-        int configuration, stream, alternative, control = -1, clock, terminal, channels, bits, subslot;
+        int configuration, stream, alternative, control = -1, clock, terminal, channels, channelMask, bits, subslot;
         int out, feedback, interval, feedbackInterval, outPacket, feedbackPacket;
         boolean pcm, rawDsd, typeOne, clockValidity;
         int[] values(boolean ziSan) {
@@ -409,6 +409,7 @@ public final class UsbExclusive {
                     selected.pcm = descriptors[at + 5] == 1 && (descriptors[at + 6] & 1) != 0;
                     selected.rawDsd = descriptors[at + 5] == 1 && le(descriptors, at + 6, 4) == Integer.MIN_VALUE;
                     selected.channels = descriptors[at + 10] & 255;
+                    selected.channelMask = le(descriptors, at + 11, 4);
                 } else if (selected != null && subtype == 2 && size >= 6) {
                     selected.typeOne = descriptors[at + 3] == 1;
                     selected.subslot = descriptors[at + 4] & 255;
@@ -437,12 +438,21 @@ public final class UsbExclusive {
         return found;
     }
 
+    // UAC2 bmChannelConfig orders speakers by bit position. A channel count
+    // alone cannot distinguish rear/side pairs from unlabelled mixer outputs.
+    static boolean supportedOrder(int channels, int mask) {
+        if (channels == 1 || channels == 2) return true;
+        return channels == 4 && (mask == 0x33 || mask == 0x603)
+                || channels == 6 && (mask == 0x3f || mask == 0x60f)
+                || channels == 8 && mask == 0x63f;
+    }
+
     private static void collect(List<Alternate> found, List<Alternate> options, Map<Integer, Integer> clocks) {
         for (Alternate alt : options) {
             alt.clock = clocks.getOrDefault(alt.control << 8 | alt.terminal, 0);
             int control = clocks.getOrDefault(0x10000 | alt.control << 8 | alt.clock, 0);
             alt.clockValidity = (control & 4) != 0;
-            if ((alt.pcm || alt.rawDsd) && alt.typeOne && alt.channels > 0 && alt.channels <= 8 && alt.subslot <= 4 && alt.bits <= alt.subslot * 8
+            if ((alt.pcm || alt.rawDsd) && alt.typeOne && supportedOrder(alt.channels, alt.channelMask) && alt.subslot <= 4 && alt.bits <= alt.subslot * 8
                     && (alt.bits == 16 || alt.bits == 24 || alt.bits == 32)
                     && alt.out > 0 && alt.feedback > 0 && alt.feedbackPacket >= 3 && alt.feedbackPacket <= 4
                     && (control & 1) != 0)

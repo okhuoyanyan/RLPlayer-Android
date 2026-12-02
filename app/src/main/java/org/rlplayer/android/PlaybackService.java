@@ -174,7 +174,8 @@ public final class PlaybackService extends Service {
             // These fields describe the native renderer's actual result.
             appliedPcmGainDb = facts == null ? Double.NaN : facts.optDouble("appliedVolumeDb");
             String crossfeed = facts == null ? "" : facts.optString("crossfeed");
-            pcmEffectsChanged = facts != null && (Double.isFinite(appliedPcmGainDb) && appliedPcmGainDb != 0
+            pcmEffectsChanged = service.pcm!=null&&service.pcm.postProcessed()
+                    || stream!=null&&stream.preparedSource || facts != null && (Double.isFinite(appliedPcmGainDb) && appliedPcmGainDb != 0
                     || facts.optDouble("headphonePreampDb", 0) != 0 || facts.optInt("eqBands") > 0
                     || facts.optDouble("ispTrim", 0) != 0 || facts.optDouble("loudBass", 0) != 0
                     || facts.optInt("cleanup") != 0 || facts.optInt("irTaps") > 0

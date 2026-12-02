@@ -951,7 +951,9 @@ final class LocalAudio {
             int clock=OutputPolicy.target(effects,format.rate);
             if(clock<0)throw new IOException("本组的目标采样率不可用");
             if(!dsdMode && (clock!=0&&clock!=format.rate ||
-                    format.channels>2 && (target!=0 || format.floating || OutputPolicy.stereo(playbackContext,effects,format.channels,chooseFormat!=null)))){
+                    format.channels>2 && !passSurround(format,flacBits>0||dsdSource!=null,target,effects,chooseFormat))){
+                if(chooseFormat!=null&&"bit_perfect".equals(effects.optString("playbackMode")))
+                    throw new IOException("所选设备无法按原格式直通，请切换到音乐台模式再混成立体声");
                 if(pcDsd!=null)throw new IOException("电脑直送 DSD 请先选同族输出或缓存原曲");
                 normalized=prepareClock(pfd,format,clock,flacBits>0||dsdSource!=null);
                 pfd.close();
@@ -1010,6 +1012,7 @@ final class LocalAudio {
                     dsdSource != null ? dsdSource.getString("sourceFormat") : flacBits != 0 ? "FLAC" : "WAV");
             if (!dsdMode && ZiSanPcmPolicy.hasPcmRequest(sink))
                 stream.usbPcmRequest(ZiSanPcmPolicy.requestedRate(sink), ZiSanPcmPolicy.requestedBits(sink));
+            stream.preparedSource=normalized!=null;
             if(format.channels!=originalChannels)stream.sourceFormat+=" · "+originalChannels+" → "+format.channels+" 声道";
             active = stream;
             if (conversion != null) stream.convertedDsd(conversion);
@@ -1198,6 +1201,21 @@ final class LocalAudio {
         if (source == null || source.channels < 1) return false;
         int base = dsdFamilyRate(source.rate);
         return base > 0 && (base != source.rate || source.channels > 2);
+    }
+
+    // Negotiate the unmodified layout before folding to stereo. Never hand
+    // multi-channel data to a two-channel endpoint or assume an unknown order.
+    private boolean passSurround(PcmSource source,boolean canonical,int target,JSONObject e,SinkFormat sink){
+        int n=source.channels;
+        if((n!=4&&n!=6&&n!=8)||!canonical&&!(knownDsdLayout(source)
+                ||n==4&&(source.channelMask==0x33||source.channelMask==0x603)))return false;
+        if(target!=0||source.floating||StudioBank.requiresDsp(e)||e.optBoolean("stereoOnly"))return false;
+        if(sink==null&&OutputPolicy.stereo(playbackContext,e,n,false))return false;
+        try{
+            int[] layout=sink==null?systemPcm(source.rate,n,source.bits)
+                    :sink.choose(source.rate,n,source.bits,source.rate,0);
+            return layout[0]==source.rate&&layout[1]>=source.bits;
+        }catch(IOException unavailable){return false;}
     }
 
     private File prepareClock(ParcelFileDescriptor input,PcmSource format,int target,boolean canonical)throws Exception{
