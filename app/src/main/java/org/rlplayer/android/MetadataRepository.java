@@ -59,7 +59,7 @@ final class MetadataRepository {
 
     static synchronized MetadataRepository get(Context context) {
         if (instance == null) instance = new MetadataRepository(context.getApplicationContext(),
-                new MetadataProvider(MetadataProvider.publicTransport()), "online-metadata");
+                MetadataProvider.configured(context), "online-metadata");
         return instance;
     }
 

@@ -252,12 +252,58 @@ public final class MusicLibrary {
         scheduleMetadata(400);
     }
 
+    record Tags(String title,String artist,String album,String albumArtist) {
+        static Tags of(Track t) { return new Tags(t.title,t.artist,t.album,t.albumArtist); }
+        String summary(){return "曲名 · "+title+"\n艺人 · "+artist+"\n专辑 · "+album+"\n专辑艺人 · "+albumArtist;}
+    }
+
+    Tags original(String id) {
+        try(var r=store.getReadableDatabase().rawQuery("SELECT title,artist,album,album_artist FROM tracks WHERE id=?",new String[]{id})) {
+            if(!r.moveToFirst())throw new IllegalStateException("歌曲已从曲库移除");
+            return new Tags(r.getString(0),r.getString(1),r.getString(2),r.getString(3));
+        }
+    }
+
+    // The view is created on the first edit. No metadata migration on application upgrade.
+    private String displayTracks() {
+        store.getReadableDatabase();
+        return store.edited ? "visible_tracks" : "tracks";
+    }
+
+    synchronized void editTags(String id,Tags expected,Tags replacement) {
+        SQLiteDatabase db=store.getWritableDatabase();
+        db.beginTransaction();
+        try {
+            Track existing=trackById(id);
+            if(existing==null || !Tags.of(existing).equals(expected))throw new IllegalStateException("曲目资料已变化，请重新预览");
+            db.execSQL("CREATE TABLE IF NOT EXISTS track_edits(id TEXT PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,"
+                    +"title TEXT NOT NULL,artist TEXT NOT NULL,album TEXT NOT NULL,album_artist TEXT NOT NULL)");
+            db.execSQL("CREATE VIEW IF NOT EXISTS visible_tracks AS SELECT t.id,t.uri,COALESCE(e.title,t.title) AS title,"
+                    +"COALESCE(e.artist,t.artist) AS artist,COALESCE(e.album,t.album) AS album,"
+                    +"COALESCE(e.album_artist,t.album_artist) AS album_artist,t.duration,t.rate,t.bits,t.mime,t.artwork,"
+                    +"t.track_number,t.disc_number,t.compilation,t.dsd_rate,t.dsd_level,t.source_name,t.cue_start75,t.cue_end75,"
+                    +"t.cue_group,t.hidden FROM tracks t LEFT JOIN track_edits e ON e.id=t.id");
+            if(replacement==null || replacement.equals(original(id)))db.delete("track_edits","id=?",new String[]{id});
+            else db.execSQL("INSERT OR REPLACE INTO track_edits VALUES(?,?,?,?,?)",
+                    new Object[]{id,replacement.title(),replacement.artist(),replacement.album(),replacement.albumArtist()});
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
+        store.updateEdits(db);
+        metadataRevision++;
+        changed();
+    }
+
+    List<Track> editedTracks(){
+        if(!displayTracks().equals("visible_tracks"))return Collections.emptyList();
+        return queryTracks("FROM tracks t WHERE "+AVAILABLE+" AND EXISTS(SELECT 1 FROM track_edits e WHERE e.id=t.id)");
+    }
+
     public long metadataRevision() { return metadataRevision; }
 
     public Track trackById(String id) {
         if (id == null) return null;
         try (Cursor row = store.getReadableDatabase().rawQuery("SELECT " + TRACK_FIELDS
-                + " FROM tracks t WHERE t.id=? AND " + AVAILABLE, new String[]{id})) {
+                + " FROM "+displayTracks()+" t WHERE t.id=? AND " + AVAILABLE, new String[]{id})) {
             return row.moveToFirst() ? readTrack(row, 0) : null;
         }
     }
@@ -344,7 +390,7 @@ public final class MusicLibrary {
 
     private List<Track> queryTracks(String query, String... args) {
         List<Track> result = new ArrayList<>();
-        try (Cursor rows = store.getReadableDatabase().rawQuery("SELECT " + TRACK_FIELDS + " " + query, args)) {
+        try (Cursor rows = store.getReadableDatabase().rawQuery("SELECT " + TRACK_FIELDS + " " + query.replace("tracks t ",displayTracks()+" t "), args)) {
             while (rows.moveToNext()) result.add(readTrack(rows, 0));
         }
         return result;
@@ -425,7 +471,7 @@ public final class MusicLibrary {
             List<Track> tracks = new ArrayList<>();
             List<Integer> sort = new ArrayList<>();
             try (Cursor entries = db.rawQuery("SELECT q.slot,q.play_order," + TRACK_FIELDS
-                    + " FROM playback_queue q JOIN tracks t ON t.id=q.track WHERE " + AVAILABLE
+                    + " FROM playback_queue q JOIN "+displayTracks()+" t ON t.id=q.track WHERE " + AVAILABLE
                     + " ORDER BY q.slot", null)) {
                 while (entries.moveToNext()) {
                     int slot = entries.getInt(0);
@@ -560,7 +606,7 @@ public final class MusicLibrary {
                 + "OR instr(lower(t.album),lower(?))>0 OR instr(lower(t.album_artist),lower(?))>0";
         String sql = "SELECT t.id,t.title,t.artist,t.album,"
                 + "EXISTS(SELECT 1 FROM playlist_items p WHERE p.list=? AND p.track=t.id)"
-                + " FROM tracks t WHERE " + AVAILABLE + (query.isEmpty() ? "" : " AND (" + contains + ")")
+                + " FROM "+displayTracks()+" t WHERE " + AVAILABLE + (query.isEmpty() ? "" : " AND (" + contains + ")")
                 + " ORDER BY t.title COLLATE NOCASE,t.id LIMIT " + (PLAYLIST_PICKER_PAGE_SIZE + 1) + " OFFSET ?";
         String page = Integer.toString(offset);
         String[] args = query.isEmpty() ? new String[]{playlist, page}
@@ -1406,7 +1452,13 @@ public final class MusicLibrary {
 
         @Override public void onConfigure(SQLiteDatabase db) { db.setForeignKeyConstraintsEnabled(true); }
 
+        volatile boolean edited;
+        void updateEdits(SQLiteDatabase db) {
+            try(var r=db.rawQuery("SELECT 1 FROM track_edits LIMIT 1",null)){edited=r.moveToFirst();}
+        }
         @Override public void onOpen(SQLiteDatabase db) {
+            if(android.database.DatabaseUtils.longForQuery(db,"SELECT count(*) FROM sqlite_master WHERE name='visible_tracks' AND type='view'",null)>0)
+                updateEdits(db);
             if(!db.isReadOnly()){
                 db.execSQL("CREATE INDEX IF NOT EXISTS library_title ON tracks(title COLLATE NOCASE,id)");
                 db.execSQL("CREATE INDEX IF NOT EXISTS library_album ON tracks(trim(album) COLLATE NOCASE)");

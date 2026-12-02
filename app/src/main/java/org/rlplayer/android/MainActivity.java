@@ -1173,6 +1173,7 @@ public final class MainActivity extends Activity {
         } else {
             sheet.option(UiStrings.t("输出与设备"), UiStrings.t("本机、外接 DAC 与网络播放器"), false, this::settingsDevices);
             sheet.option(UiStrings.t("曲间衔接"), "", false, this::queueTransitions);
+            sheet.option("在线资料来源","逐项启停、排序，或仅用本机资料",false,()->new MetadataSources(this).show(this));
             sheet.option(UiStrings.t("管理本机音乐库"), UiStrings.t("目录与音乐文件"), false, libraryScreen::manage);
         }
         sheet.option("诊断与反馈","只包含版本和播放规格 · 自行保存或分享",false,()->LocalFeedback.show(this));

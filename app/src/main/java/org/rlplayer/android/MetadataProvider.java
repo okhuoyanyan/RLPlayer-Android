@@ -24,10 +24,20 @@ final class MetadataProvider {
     final Transport transport;
     private final MetadataChina china;
     private final MetadataQqLyrics qqLyrics;
-    MetadataProvider(Transport transport) {
-        this.transport = transport;
-        china = new MetadataChina(transport);
-        qqLyrics = new MetadataQqLyrics(transport);
+    private final MetadataSources policy;
+    MetadataProvider(Transport transport) { this(transport,null); }
+    MetadataProvider(Transport delegate,MetadataSources policy) {
+        this.policy=policy;
+        transport=policy==null?delegate:policy.guard(delegate);
+        china=new MetadataChina(transport);
+        qqLyrics=new MetadataQqLyrics(transport);
+    }
+    static MetadataProvider configured(android.content.Context context) {
+        MetadataSources sources=new MetadataSources(context);
+        return new MetadataProvider(publicTransport(sources),sources);
+    }
+    private java.util.List<String> order(String... defaults) {
+        return policy==null?java.util.Arrays.asList(defaults):policy.ordered(defaults);
     }
 
     static final class Hit {
@@ -59,41 +69,20 @@ final class MetadataProvider {
         Exception prior = null;
         Hit plain = null;
         Hit instrumental = null;
-        boolean qqFirst = MetadataChina.containsCjk(title);
-        if (qqFirst) {
-            try {
-                Hit hit = qqLyrics.lyrics(title, artist, album, durationMs);
-                if (timed(hit)) return hit;
-                plain = hit;
-            } catch (InterruptedException canceled) { throw canceled; }
-            catch (Exception failed) { prior = failed; }
-        }
-        try {
-            Hit hit = libLyrics(title, artist, album, durationMs);
-            if (timed(hit)) return hit;
-            if (hit != null && hit.instrumental) instrumental = hit;
-            else if (hit != null) plain = hit;
-        } catch (InterruptedException canceled) {
-            throw canceled;
-        } catch (Exception failed) {
-            prior = failed;
-        }
-        try {
-            Hit hit = china.lyrics(title, artist, album, durationMs);
-            if (timed(hit)) return hit;
-            if (plain == null) plain = hit;
-        } catch (InterruptedException canceled) {
-            throw canceled;
-        } catch (Exception failed) {
-            if (prior == null) prior = failed;
-        }
-        if (!qqFirst) {
-            try {
-                Hit hit = qqLyrics.lyrics(title, artist, album, durationMs);
-                if (timed(hit)) return hit;
-                if (plain == null) plain = hit;
-            } catch (InterruptedException canceled) { throw canceled; }
-            catch (Exception failed) { if (prior == null) prior = failed; }
+        var order=MetadataChina.containsCjk(title) ? order(MetadataQqLyrics.SOURCE,LRCLIB,MetadataChina.SOURCE)
+                :order(LRCLIB,MetadataChina.SOURCE,MetadataQqLyrics.SOURCE);
+        for(String id:order){
+            try{
+                Hit hit=switch(id){
+                    case LRCLIB -> libLyrics(title,artist,album,durationMs);
+                    case MetadataChina.SOURCE -> china.lyrics(title,artist,album,durationMs);
+                    default -> qqLyrics.lyrics(title,artist,album,durationMs);
+                };
+                if(timed(hit))return hit;
+                if(hit!=null && hit.instrumental)instrumental=hit;
+                else if(plain==null)plain=hit;
+            } catch(InterruptedException canceled){throw canceled;}
+            catch(Exception failed){if(prior==null)prior=failed;}
         }
         if (plain != null) return plain;
         if (instrumental != null) return instrumental;
@@ -123,15 +112,19 @@ final class MetadataProvider {
         var workers = java.util.concurrent.Executors.newFixedThreadPool(3);
         var completed = new java.util.concurrent.ExecutorCompletionService<LyricReport>(workers);
         try {
-            starting.accept(LRCLIB);
-            completed.submit(() -> libCandidates(title, artist, album, durationMs));
-            starting.accept(MetadataChina.SOURCE);
-            completed.submit(() -> catalogue(MetadataChina.SOURCE, () -> china.lyrics(title, artist, album, durationMs)));
-            starting.accept(MetadataQqLyrics.SOURCE);
-            completed.submit(() -> catalogue(MetadataQqLyrics.SOURCE, () -> qqLyrics.lyrics(title, artist, album, durationMs)));
-            for (int index = 0; index < 3; index++) {
+            var requested=order(LRCLIB,MetadataChina.SOURCE,MetadataQqLyrics.SOURCE);
+            for(String id:requested){
+                starting.accept(id);
+                completed.submit(()->switch(id){
+                    case LRCLIB -> libCandidates(title,artist,album,durationMs);
+                    case MetadataChina.SOURCE -> catalogue(id,()->china.lyrics(title,artist,album,durationMs));
+                    default -> catalogue(id,()->qqLyrics.lyrics(title,artist,album,durationMs));
+                });
+            }
+            for (int index = 0; index < requested.size(); index++) {
                 LyricReport next = completed.take().get();
                 hits.addAll(next.candidates());
+                if(policy!=null)hits.sort(java.util.Comparator.comparingInt(h->policy.rank(h.source)));
                 sources.addAll(next.sources());
                 progress.accept(new LyricReport(new java.util.ArrayList<>(hits), new java.util.ArrayList<>(sources)));
             }
@@ -402,6 +395,19 @@ final class MetadataProvider {
         String credit = missingTag(albumArtist, "未知艺人", "unknown artist", "various artists", "群星") ? artist : albumArtist;
         boolean cjk = MetadataChina.containsCjk(title) || MetadataChina.containsCjk(credit) || MetadataChina.containsCjk(album);
         String first = cjk ? "TW" : "US", second = cjk ? "US" : "TW";
+        if(policy!=null){
+            var ids=cjk?order(APPLE,MetadataChina.SOURCE,APPLE,CAA):order(APPLE,APPLE,MetadataChina.SOURCE,CAA);
+            java.util.List<CoverSource> queue=new java.util.ArrayList<>();
+            int apple=0;
+            for(String id:ids){
+                if(id.equals(APPLE)){
+                    String region=apple++==0?first:second;
+                    queue.add(()->appleCover(title,artist,album,credit,region));
+                }else if(id.equals(CAA))queue.add(()->brainzCover(album,credit));
+                else queue.add(()->china.cover(title,artist,album));
+            }
+            return queue.isEmpty()?null:coverFrom(queue.toArray(new CoverSource[0]),accept);
+        }
         CoverSource netease = () -> china.cover(title, artist, album);
         CoverSource[] sources = cjk
                 ? new CoverSource[]{() -> appleCover(title, artist, album, credit, first), netease,
@@ -513,16 +519,52 @@ final class MetadataProvider {
         String[] regions = MetadataChina.containsCjk(album + title + credit) ? new String[]{"jp", "cn", "us"}
                 : new String[]{"us", "gb"};
         Exception unavailable = null;
-        for (String region : regions) {
+        var providers=release?order(APPLE,CAA,MetadataSources.DISC):order(APPLE);
+        for(String id:providers) {
             try {
-                EditionFacts exact = appleFacts(appleSongs(title, album, credit, region), title, artist, album, credit, duration, release);
-                if (exact != null) return exact;
-            } catch (InterruptedException canceled) { throw canceled; }
-            catch (Exception failure) { unavailable = failure; }
+                if(id.equals(APPLE)){
+                    for (String region : regions) {
+                        try {
+                            EditionFacts exact=appleFacts(appleSongs(title,album,credit,region),title,artist,album,credit,duration,release);
+                            if(exact!=null)return exact;
+                        } catch(InterruptedException cancelled){throw cancelled;}
+                        catch(Exception failed){unavailable=failed;}
+                    }
+                }else if(id.equals(CAA)){
+                    EditionFacts facts=brainzFacts(album,credit);
+                    if(facts!=null)return facts;
+                }else if(policy!=null){
+                    String token=policy.discogs();
+                    if(token.isEmpty())continue;
+                    String url="https://api.discogs.com/database/search?type=release&per_page=25&release_title="
+                            +encode(album)+"&artist="+encode(credit);
+                    policy.check(url);
+                    EditionFacts facts=discogsFacts(PrivateLookup.json(url,"Discogs token="+token,null),album,credit);
+                    if(facts!=null)return facts;
+                }
+            }catch(InterruptedException cancelled){throw cancelled;}
+            catch(Exception failed){unavailable=new IOException("发行资料暂不可用");}
         }
-        if (release) return brainzFacts(album, credit);
         if (unavailable != null) throw unavailable;
         return null;
+    }
+
+    static EditionFacts discogsFacts(JSONObject response,String album,String credit) {
+        JSONArray rows=response.optJSONArray("results");
+        if(rows==null)return null;
+        EditionFacts best=null;
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.optJSONObject(i);
+            if(row==null || !"release".equals(row.optString("type")) || row.optLong("id")<=0
+                    || !coverSame(credit+" - "+album,row.optString("title")))continue;
+            String date=year(row.optString("year"));
+            JSONArray labels=row.optJSONArray("label"), genres=row.optJSONArray("genre");
+            var next=new EditionFacts(date,genres==null?"":genres.optString(0),
+                    labels==null?"":labels.optString(0),"Discogs","https://www.discogs.com/release/"+row.optLong("id"));
+            if(best!=null && (!best.year().equals(next.year())||!best.label().equals(next.label())))return null;
+            best=next;
+        }
+        return best;
     }
 
     static EditionFacts appleFacts(JSONArray songs, String title, String artist, String album,
@@ -808,9 +850,10 @@ final class MetadataProvider {
     private static String lucene(String value) { return value.replace("\\", "\\\\").replace("\"", "\\\""); }
     private static String encode(String value) throws IOException { return URLEncoder.encode(value, "UTF-8"); }
 
-    static Transport publicTransport() {
+    static Transport publicTransport() { return publicTransport(null); }
+    private static Transport publicTransport(MetadataSources sources) {
         return new Transport() {
-            @Override public byte[] read(String url, int maximum) throws Exception { return fetch(url, maximum); }
+            @Override public byte[] read(String url, int maximum) throws Exception { return fetch(url, maximum,sources); }
             @Override public byte[] post(String url, byte[] body, int maximum) throws Exception {
                 if (!MetadataQqLyrics.ENDPOINT.equals(url)) throw new IOException();
                 HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
@@ -843,10 +886,12 @@ final class MetadataProvider {
         };
     }
 
-    static byte[] fetch(String link, int maximum) throws Exception {
+    static byte[] fetch(String link, int maximum) throws Exception { return fetch(link,maximum,null); }
+    private static byte[] fetch(String link,int maximum,MetadataSources sources) throws Exception {
         String originalHost = new URL(link).getHost().toLowerCase(Locale.ROOT);
         for (int hop = 0; hop < 5; hop++) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            if(sources!=null)sources.check(link);
             URL url = new URL(link);
             String host = url.getHost().toLowerCase(Locale.ROOT);
             boolean qqCatalog = host.equals(MetadataQqLyrics.CATALOG_HOST) && url.getPath().equals(MetadataQqLyrics.CATALOG_PATH);
@@ -888,7 +933,8 @@ final class MetadataProvider {
                 }
                 try (InputStream input = connection.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
                     byte[] buffer = new byte[8192];
-                    long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(15);
+                    long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(
+                            host.equals("musicbrainz.org") && url.getPath().startsWith("/ws/2/work/") ? 45 : 15);
                     for (int read; (read = input.read(buffer)) != -1;) {
                         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
                         if (out.size() + read > maximum) throw new IOException("元数据响应超过大小上限");

@@ -134,6 +134,10 @@ final class MetadataPanel {
             host.line(box, "folder", UiStrings.t("整轨文件"), track.sourceName, null);
         }
         host.line(box, "artist", UiStrings.t("艺人"), track.displayArtist(), () -> { pane.dismiss(); artist(track.displayArtist(), track); });
+        host.line(box,"edit","整理曲目资料","手动编辑、AI 辅助和恢复原始资料",
+                () -> {pane.dismiss();new TagOrganizer(host,track).show();});
+        host.line(box,"album","古典作品与其他演绎","按作品或乐章查不同录音",
+                () -> {pane.dismiss();new WorkRecordings(host).search(track.title);});
         host.line(box,"studio","音质分析与版本比较","动态、位深、频谱及同曲对齐",
                 () -> { pane.dismiss(); new TrackAnalysis(host,track).select(); });
         host.line(box, "lyrics", UiStrings.t("歌词"), result.lyrics == null ? UiStrings.t("查看歌词") : UiStrings.t("已匹配歌词"),
