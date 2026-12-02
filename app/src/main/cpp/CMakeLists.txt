@@ -16,7 +16,7 @@ if(ANDROID)
     target_sources(rlplayer_dsp PRIVATE codec_bridge.cpp)
     target_include_directories(rlplayer_dsp SYSTEM PRIVATE "${AV_ROOT}/include")
     target_link_libraries(rlplayer_dsp PRIVATE "${AV_ROOT}/libavformat.a"
-        "${AV_ROOT}/libavcodec.a" "${AV_ROOT}/libavutil.a" z)
+        "${AV_ROOT}/libavcodec.a" "${AV_ROOT}/libswresample.a" "${AV_ROOT}/libavutil.a" z)
     target_link_libraries(rlplayer_dsp PRIVATE ${CMAKE_DL_LIBS})
     target_link_options(rlplayer_dsp PRIVATE
         "-Wl,--exclude-libs,ALL"

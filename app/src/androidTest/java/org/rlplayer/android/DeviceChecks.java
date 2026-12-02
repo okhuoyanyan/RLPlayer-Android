@@ -144,6 +144,10 @@ public final class DeviceChecks extends Instrumentation {
                 outcome.putString("stream","\n"+OutputChecks.run(this)+"\n");
                 finish(Activity.RESULT_OK,outcome);return;
             }
+            if (arguments != null && arguments.containsKey("writeback")) {
+                outcome.putString("stream","\n"+WriteBackChecks.run(getTargetContext())+"\n");
+                finish(Activity.RESULT_OK,outcome);return;
+            }
             if (arguments != null && arguments.containsKey("personalize")) {
                 outcome.putString("stream","\n"+PersonalizationChecks.run(this,arguments.getString("personalize"))+"\n");
                 finish(Activity.RESULT_OK,outcome);return;

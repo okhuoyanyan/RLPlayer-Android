@@ -293,6 +293,22 @@ public final class MusicLibrary {
         changed();
     }
 
+    synchronized void committedTags(String id, Tags expected, Tags written) {
+        SQLiteDatabase db=store.getWritableDatabase();
+        db.beginTransaction();
+        try{
+            Track t=trackById(id);
+            if(t!=null&&Tags.of(t).equals(expected)&&store.edited)
+                db.delete("track_edits","id=?",new String[]{id});
+            db.execSQL("UPDATE tracks SET title=?,artist=?,album=?,album_artist=?,modified=0 WHERE id=?",
+                    new Object[]{written.title(),written.artist(),written.album(),written.albumArtist(),id});
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
+        store.updateEdits(db);
+        metadataRevision++;
+        changed();
+    }
+
     List<Track> editedTracks(){
         if(!displayTracks().equals("visible_tracks"))return Collections.emptyList();
         return queryTracks("FROM tracks t WHERE "+AVAILABLE+" AND EXISTS(SELECT 1 FROM track_edits e WHERE e.id=t.id)");

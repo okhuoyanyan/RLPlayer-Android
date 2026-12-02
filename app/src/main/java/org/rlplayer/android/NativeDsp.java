@@ -95,6 +95,7 @@ final class NativeDsp {
             java.util.function.LongConsumer beforeWrite, long sourceFirst, long sourceEnd, String sdmExecution,
             boolean streamingDsd, double[] tuning, int irFd)
             throws IOException;
+    static native long copyTags(int in,int out,int type,byte[][] changed) throws IOException;
     static native byte[] discAudio(int input, String track, int output, int scratch) throws IOException;
     static native byte[] containerAudio(int input, int output, long maxFrames) throws IOException;
     static native String analyzeFiles(int[] fds) throws IOException;

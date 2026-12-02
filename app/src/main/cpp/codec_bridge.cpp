@@ -315,4 +315,5 @@ Java_org_rlplayer_android_NativeDsp_containerAudio(JNIEnv* env,jclass,jint input
     return nullptr;
 }
 
+#include "tag_copy.inc"
 #include "disc_audio.inc"

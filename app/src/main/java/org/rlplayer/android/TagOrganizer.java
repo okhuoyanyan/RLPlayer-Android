@@ -78,6 +78,7 @@ final class TagOrganizer {
         pane.body.addView(host.ui().label(current.summary(),16,host.ui().ink,false));
         pane.option("手动整理","只更新本机曲库",false,()->edit(current,current));
         pane.option("AI 辅助整理","每次提交前确认服务和四项标签",false,()->ask(current));
+        pane.option("批量写回本地原件","先预览和备份，支持撤销",false,host.tagFiles::show);
         pane.option("选择模型与服务","支持 HTTPS Chat Completions 服务",false,this::configure);
         if(!current.equals(original))pane.option("恢复原始资料","撤销此曲在曲库里的整理结果",false,()->preview(current,original,true));
         pane.present();

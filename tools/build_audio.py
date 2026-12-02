@@ -21,10 +21,10 @@ DEC = ("ape,wavpack,flac,alac,mp3float,mp2float,aac,opus,vorbis,wmav1,wmav2,wmap
 OPTIONS = [
     "--arch=aarch64", "--target-os=android", "--enable-cross-compile", "--enable-pic", "--enable-small",
     "--disable-everything", "--disable-autodetect", "--disable-network", "--disable-doc",
-    "--disable-programs", "--disable-avfilter", "--disable-swscale", "--disable-avdevice", "--disable-swresample",
+    "--disable-programs", "--disable-avfilter", "--disable-swscale", "--disable-avdevice", "--enable-swresample",
     "--disable-debug", "--disable-symver", "--disable-shared", "--enable-static", "--enable-zlib",
     "--enable-decoder="+DEC, "--enable-encoder=flac", "--enable-demuxer="+DEMUX, "--enable-muxer="+MUX,
-    "--enable-parser=flac,mpegaudio,vorbis,opus,aac,mlp,ac3,dca",
+    "--enable-parser=flac,mpegaudio,vorbis,opus,aac,mlp,ac3,dca,mjpeg,png",
     "--cc=clang --target=aarch64-linux-android26", "--cxx=clang++ --target=aarch64-linux-android26",
     "--ar=llvm-ar", "--nm=llvm-nm", "--ranlib=llvm-ranlib", "--strip=llvm-strip",
     "--extra-cflags=-fPIC -ffunction-sections -fdata-sections",
@@ -81,7 +81,7 @@ def main():
             log=src/"ffbuild/config.log"
             if log.is_file():print(log.read_text(errors="replace")[-2500:])
             raise
-        libs=("avformat","avcodec","avutil")
+        libs=("avformat","avcodec","swresample","avutil")
         run([str(make),"-j"+str(min(8,os.cpu_count() or 2)), *["lib"+s+"/lib"+s+".a" for s in libs]])
         for s in libs:
             folder=src/("lib"+s)
