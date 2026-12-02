@@ -27,6 +27,14 @@ public final class BatchFilesChecks {
         }
     }
     public static void main(String[] args)throws Exception{
+        // All file and activity results are dispatched by MainActivity.
+        var routes=List.of(MainActivity.BATCH_EXPORT_DIRECTORY, MainActivity.FILES, MainActivity.DIRECTORY,
+                MainActivity.EXPORT, MainActivity.TRANSFER, MainActivity.EQ_IMPORT, MainActivity.HEADPHONE_IMPORT,
+                MainActivity.IR_IMPORT, MainActivity.STUDIO_PCM_FILE, MainActivity.STUDIO_DSD_FILE,
+                MainActivity.LOCAL_COVER_IMAGE, MainActivity.CAST_SCREEN, LocalFeedback.SAVE,
+                RecorderPanel.SAVE, TagWritePanel.PICK, TagWritePanel.RESTORE, TagWritePanel.EXPORT,
+                RemotePlaybackViews.PICK_PEQ, LyricsScreen.PICK);
+        assert new HashSet<>(routes).size()==routes.size() : "duplicate activity result code";
         var scratch=Files.createTempFile(Paths.get(".tools/tmp"),"batch-",".bin");
         byte[] bytes=new byte[170003];
         new Random(123).nextBytes(bytes);

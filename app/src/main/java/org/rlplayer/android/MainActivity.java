@@ -45,8 +45,8 @@ public final class MainActivity extends Activity {
     static final int LISTEN = 0, LIBRARY = 1, STUDIO = 2, DEVICES = 3, NOW = 4, DETAIL = 5, FAVORITES = 6;
     static final int FILES = 11, DIRECTORY = 12, EXPORT = 13, TRANSFER = 14, EQ_IMPORT = 16, HEADPHONE_IMPORT = 17, IR_IMPORT = 65;
     static final String SCREEN_DIRECTION_KEY = ScreenDirection.KEY;
-    private static final int STUDIO_PCM_FILE = 61, STUDIO_DSD_FILE = 62, LOCAL_COVER_IMAGE = 63, CAST_SCREEN = 64;
-    private static final int BATCH_EXPORT_DIRECTORY = 66;
+    static final int STUDIO_PCM_FILE = 61, STUDIO_DSD_FILE = 62, LOCAL_COVER_IMAGE = 63, CAST_SCREEN = 64;
+    static final int BATCH_EXPORT_DIRECTORY = 7841;
     private static final int[] NAV_SCREENS = {FAVORITES, LISTEN, LIBRARY, STUDIO};
     private static final String[] NAV_NAMES = {"我的最爱", "聆听", "曲库", "音乐台"};
     private static final String[] NAV_ICONS = {"heart", "listen", "library", "studio"};
