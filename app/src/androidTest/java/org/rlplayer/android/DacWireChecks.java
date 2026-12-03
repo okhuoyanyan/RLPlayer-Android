@@ -9,8 +9,13 @@ import org.json.JSONObject;
 import static org.rlplayer.android.CodecChecks.check;
 
 final class DacWireChecks {
-    static String run(Context c,String mode)throws Exception{
+    static String run(Context c,String mode,String duration)throws Exception{
         check(c.getPackageName().endsWith(".qa"),"QA only");
+        check("ZiSan UAC2".equals(UsbExclusive.cleanDisplayName(" ZiSan UAC2\0Ē", "USB")), "USB name NUL");
+        check("解码器 DAC".equals(UsbExclusive.cleanDisplayName("\u3000解码器 \u001bDAC\u00a0", "USB")),
+                "USB name controls and whitespace");
+        check("USB".equals(UsbExclusive.cleanDisplayName(null, "USB"))
+                && "USB".equals(UsbExclusive.cleanDisplayName(" \u0007\0乱码", "USB")), "USB name fallback");
         check(DopWire.known("RME","ADI-2 DAC FS")&&!DopWire.known("Generic","ADI-2 DAC FS")
                 &&!DopWire.known(null,null)&&!DopWire.rate(49152000),"unknown receiver or rate");
         byte[] src=new byte[80000];
@@ -51,10 +56,11 @@ final class DacWireChecks {
         boolean dsd=mode.startsWith("dsd");
         int clock=Integer.parseInt(mode.substring(3));
         int transport=dsd?clock/32:clock;
-        int seconds=mode.startsWith("lab")?10:5;
+        int seconds=duration==null?(mode.startsWith("lab")?10:5):Integer.parseInt(duration);
+        check(seconds>=1&&seconds<=120,"USB test duration must be 1 to 120 seconds");
         byte[] chunk=new byte[8*32768];
         if(dsd)Arrays.fill(chunk,(byte)0x69);
-        int total=seconds*transport;
+        int total=Math.multiplyExact(seconds,transport);
         long start=SystemClock.elapsedRealtime();
         JSONObject facts;
         if(mode.startsWith("lab")){

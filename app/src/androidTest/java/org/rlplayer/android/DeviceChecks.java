@@ -157,7 +157,7 @@ public final class DeviceChecks extends Instrumentation {
                 finish(Activity.RESULT_OK,outcome);return;
             }
             if (arguments != null && arguments.containsKey("wire")) {
-                outcome.putString("stream","\n"+DacWireChecks.run(getTargetContext(),arguments.getString("wire"))+"\n");
+                outcome.putString("stream","\n"+DacWireChecks.run(getTargetContext(),arguments.getString("wire"),arguments.getString("wire_seconds"))+"\n");
                 finish(Activity.RESULT_OK,outcome);return;
             }
             if (arguments != null && arguments.containsKey("model")) {

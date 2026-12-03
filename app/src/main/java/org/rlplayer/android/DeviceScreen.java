@@ -248,11 +248,13 @@ final class DeviceScreen {
         if (devices.size() == 1) return product(devices.get(0));
         if (devices.size() > 1) return UiStrings.f("已连接 %1$s 台 USB 音频设备", devices.size());
         AudioDeviceInfo device = device(true);
-        return device == null ? UiStrings.t("未检测到 USB DAC") : device.getProductName().toString();
+        return device == null ? UiStrings.t("未检测到 USB DAC")
+                : UsbExclusive.cleanDisplayName(device.getProductName(), UiStrings.t("外接 USB DAC"));
     }
 
     private static String product(UsbDevice device) {
-        return device.getProductName() == null ? UsbExclusive.describe(device) : device.getProductName();
+        String name = UsbExclusive.cleanDisplayName(device.getProductName(), "");
+        return name.isEmpty() ? UsbExclusive.describe(device) : name;
     }
 
     void render(LinearLayout container) {

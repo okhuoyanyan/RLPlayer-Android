@@ -527,14 +527,14 @@ public final class PlaybackService extends Service {
 
         UsbRoute(String name, String label, String serial, int vendor, int product) {
             this.name = name;
-            this.label = label;
+            this.label = UsbExclusive.cleanDisplayName(label, "USB 音频设备");
             this.serial = serial;
             this.vendor = vendor;
             this.product = product;
         }
 
         UsbRoute(UsbDevice device, String serial) {
-            this(device.getDeviceName(), device.getProductName() == null ? "USB 音频设备" : device.getProductName(),
+            this(device.getDeviceName(), device.getProductName(),
                     serial, device.getVendorId(), device.getProductId());
         }
 
@@ -850,7 +850,10 @@ public final class PlaybackService extends Service {
         return "usb:"+OutputPolicy.digest(s.vendor+"/"+s.product+"/"+(s.serial.isEmpty()?s.name:s.serial));
     }
 
-    public String usbExclusiveLabel() { return usbSelection == null ? "" : usbSelection.label; }
+    public String usbExclusiveLabel() {
+        UsbRoute selection = usbSelection;
+        return selection == null ? "" : selection.label;
+    }
 
     public float usbExclusiveVolume() { return usbGain; }
 

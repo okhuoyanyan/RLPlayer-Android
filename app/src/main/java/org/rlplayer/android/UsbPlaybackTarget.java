@@ -134,14 +134,14 @@ final class UsbPlaybackTarget {
     }
 
     String label() {
-        String product = device.getProductName();
-        return product == null || product.isEmpty() ? UiStrings.t("USB 独占")
+        String product = UsbExclusive.cleanDisplayName(device.getProductName(), "");
+        return product.isEmpty() ? UiStrings.t("USB 独占")
                 : UiStrings.f("USB 独占 · %1$s", product);
     }
 
     static String displayName(UsbDevice device) {
-        String product = device == null ? null : device.getProductName();
-        return product == null || product.trim().isEmpty() ? UiStrings.t("外接 USB DAC") : product;
+        return UsbExclusive.cleanDisplayName(device == null ? null : device.getProductName(),
+                UiStrings.t("外接 USB DAC"));
     }
 }
 

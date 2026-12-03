@@ -46,9 +46,18 @@ public final class UsbExclusive {
         return devices;
     }
 
+    static String cleanDisplayName(CharSequence name, String fallback) {
+        if (name == null) return fallback;
+        String text = name.toString();
+        int nul = text.indexOf('\0');
+        if (nul >= 0) text = text.substring(0, nul);
+        text = text.replaceAll("\\p{Cc}", "")
+                .replaceAll("^\\p{Z}+|\\p{Z}+$", "");
+        return text.isEmpty() ? fallback : text;
+    }
+
     public static String describe(UsbDevice device) {
-        String name = device.getProductName();
-        return (name == null || name.isEmpty() ? "USB Audio" : name) + String.format(Locale.ROOT,
+        return cleanDisplayName(device.getProductName(), "USB Audio") + String.format(Locale.ROOT,
                 " · %04x:%04x", device.getVendorId(), device.getProductId());
     }
 
