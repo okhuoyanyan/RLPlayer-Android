@@ -12,15 +12,18 @@ import java.util.concurrent.locks.ReentrantLock;
 
 final class UsbPlaybackTarget {
     final boolean dop;
+    private final DopWire.Connection consent;
     final UsbManager manager;
     final UsbDevice device;
     static final ReentrantLock LANE = new ReentrantLock(true);
 
     UsbPlaybackTarget(UsbManager manager, UsbDevice device) {
-        this(manager,device,false);
+        this(manager, device, null);
     }
-    UsbPlaybackTarget(UsbManager manager,UsbDevice device,boolean dop) {
-        this.dop=dop;
+    UsbPlaybackTarget(UsbManager manager, UsbDevice device, DopWire.Connection consent) {
+        if (consent != null && !consent.matches(device)) throw new IllegalStateException(UiStrings.t("DoP 连接已结束"));
+        this.consent = consent;
+        this.dop = consent != null;
         this.manager = manager;
         this.device = device;
     }
@@ -105,29 +108,23 @@ final class UsbPlaybackTarget {
     }
 
     boolean supportsNativeDsd() {
-        return dop?DopWire.known(device):UsbExclusive.nativeDsdFeedback(device) != 0;
+        return dop ? consent.matches(device) : UsbExclusive.nativeDsdFeedback(device) != 0;
     }
 
-    boolean dsdRate(int hz){
-        return dop?DopWire.known(device)&&DopWire.rate(hz):UsbExclusive.nativeDsdRateSupported(device,hz);
+    boolean dsdRate(int hz) {
+        return dop ? consent.allows(hz) : UsbExclusive.nativeDsdRateSupported(device, hz);
     }
+
     UsbExclusive.Session openNativeDsd(int rate) throws IOException {
         requirePermission();
-        if(!dop)return UsbExclusive.openNativeDsd(manager, device, rate);
-        if(!dsdRate(rate))throw new IOException("DoP 设备或位率不受支持");
-        for(var f:UsbExclusive.formats(manager,device)){
-            if(f.clockVerified&&f.channels==2&&f.rate==rate/16&&(f.bits==24||f.bits==32)){
-                var session=UsbExclusive.open(manager,device,f.rate,2,f.bits);
-                try{session.enableDop();return session;}
-                catch(IOException wrong){session.close();throw wrong;}
-            }
-        }
-        throw new IOException("缺少经确认的 DoP 载波档，已停止输出");
+        return dop ? UsbExclusive.openDop(manager, device, rate, consent)
+                : UsbExclusive.openNativeDsd(manager, device, rate);
     }
 
     void requirePermission() throws IOException {
         UsbDevice current = manager == null ? null : manager.getDeviceList().get(device.getDeviceName());
-        if (current == null || current.getDeviceId() != device.getDeviceId()) {
+        if (current == null || current.getDeviceId() != device.getDeviceId()
+                || current.getVendorId() != device.getVendorId() || current.getProductId() != device.getProductId()) {
             throw new IOException(UiStrings.t("选定的 USB 音频设备已断开。请重新连接并授权。"));
         }
         if (!manager.hasPermission(current)) throw new IOException(UiStrings.t("尚未授予 USB 独占访问权限。"));

@@ -178,6 +178,7 @@ final class PcmTrackOutput implements AutoCloseable {
     int usbRate() { return usbRate; }
     int usbBits() { return usbBits; }
     int usbDsdRate() { return usbDsdRate; }
+    boolean isDopOutput() { return usb != null && usb.dop && usbDsdRate > 0; }
     boolean usbOpen() { return usbSession != null && usbRate > 0; }
     String usbStats() { return usbStats; }
     VerifiedOutputFormats.Format completedSharedFormat() { return completedSharedFormat; }
@@ -406,10 +407,10 @@ final class PcmTrackOutput implements AutoCloseable {
         final int rawRate = raw != null ? raw.dsdRate : growing.rawDsdWire ? growing.engineRate : 0;
         // Read enough real PCM for the first queue before enabling the output
         // alternate. Only the verified 019b session uses this longer write.
-        byte[] dopPacket=usb.dop&&rawRate>0?new byte[2*data.length]:null;
+        byte[] dopPacket = usb.dop && rawRate > 0 ? new byte[Math.multiplyExact(2, data.length)] : null;
         boolean possibleTopRatePcm = rawRate == 0 && wave.channels == 2 && wave.bits == 32
                 && UsbExclusive.possibleZiSanHighRatePcm(usb.device, wave.rate);
-        boolean possibleProcessedDsd = processedDsdStartup && raw == null && rawRate > 0
+        boolean possibleProcessedDsd = !usb.dop && processedDsdStartup && raw == null && rawRate > 0
                 && UsbExclusive.possibleZiSanHighRatePcm(usb.device, rawRate / 32);
         // Both diagnostic choices and the default collect a real published head
         // before alt selection, with room to fill the 104 ms transport queue.

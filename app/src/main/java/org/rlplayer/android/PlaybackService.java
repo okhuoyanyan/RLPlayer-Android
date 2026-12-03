@@ -44,6 +44,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -238,8 +239,8 @@ public final class PlaybackService extends Service {
             usbNativeDsdRequested = service.usbNativeDsdRequested();
             usbNativeDsdRate = service.pcm == null ? 0 : service.pcm.usbDsdRate();
             usbNativeDsdActive = usbNativeDsdRate > 0;
-            usbDop=service.usbDop&&usbNativeDsdActive;
-            usbSessionActive = service.pcm != null && service.pcm.usbOpen();
+            usbDop = usbNativeDsdActive && service.pcm.isDopOutput();
+            usbSessionActive = service.usbSessionActive();
             usbRate = service.pcm == null ? 0 : service.pcm.usbRate();
             usbBits = service.pcm == null ? 0 : service.pcm.usbBits();
             usbCompletedFrames = service.pcm == null ? 0 : service.pcm.usbCompletedFrames();
@@ -445,7 +446,7 @@ public final class PlaybackService extends Service {
     private RoutedAudioDevice systemRoute = RoutedAudioDevice.UNKNOWN;
     private AudioDeviceInfo rememberedSharedOutput;
     private Future<?> job;
-    private PcmTrackOutput pcm;
+    private volatile PcmTrackOutput pcm;
     private CueTimeline cueTimeline;
     private List<CueTimeline.Entry> cueSequence = Collections.emptyList();
     private long processedCueDurationMs = -1;
@@ -558,9 +559,14 @@ public final class PlaybackService extends Service {
     private final BroadcastReceiver noisy = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent event) {
             if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(event.getAction())) {
+                UsbExclusive.clearLastFormats();
                 UsbDevice detached = Build.VERSION.SDK_INT >= 33
                         ? event.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice.class)
                         : event.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+                if (usbDop != null && (detached == null || usbDop.matches(detached))) {
+                    stopDetachedUsb();
+                    return;
+                }
                 if (usbExclusiveRequested() && usbSelection != null && (usbSelection.model(detached) || usbExclusiveDevice() == null)) {
                     UsbDevice current = usbExclusiveDevice();
                     if (current == null || detached == null || current.getDeviceName().equals(detached.getDeviceName()))
@@ -793,18 +799,42 @@ public final class PlaybackService extends Service {
         publish();
     }
 
-    private boolean usbDop,usbNativeDsd, diagnosticUsbNativeDsd;
+    private boolean usbNativeDsd, diagnosticUsbNativeDsd;
+    private DopWire.Connection usbDop;
 
-    boolean dopRequested(){return usbDop;}
-    void setDop(boolean arm){
-        var device=usbExclusiveDevice();
-        if(arm&&(!DopWire.known(device)||!usbManager.hasPermission(device)||usbVolumeBusy))
-            throw new IllegalStateException("未确认设备支持 DoP");
-        long at=position();
-        clearOutput();abandonFocus();endForeground();
-        stagedPosition=at;restoredPause=current()!=null;
-        usbNativeDsd=false;usbDop=arm;
-        message=arm?"当前 USB 连接已启用 DoP，请在 DAC 上确认 DSD 模式":"已关闭 DoP";
+    boolean usbSessionActive() {
+        PcmTrackOutput output = pcm;
+        return output != null && output.usbOpen();
+    }
+
+    boolean dopRequested() {
+        return usbDop != null && usbDop.matches(usbExclusiveDevice());
+    }
+
+    void setDop(UsbDevice expected, Set<Integer> carriers, int maximum) {
+        if (expected == null || usbVolumeBusy || destroyed) throw new IllegalStateException(UiStrings.t("当前 USB 设备不可用"));
+        DopWire.Connection consent = new DopWire.Connection(expected.getDeviceName(), expected.getDeviceId(),
+                expected.getVendorId(), expected.getProductId(), carriers, maximum);
+        UsbDevice current = usbExclusiveDevice();
+        if (!consent.matches(current) || !usbManager.hasPermission(current))
+            throw new IllegalStateException(UiStrings.t("所选 USB 连接已变化"));
+        changeDop(consent, UiStrings.f("当前 USB 连接已启用 DoP，最高 DSD%1$s。请在 DAC 上确认 DSD 模式。", maximum));
+    }
+
+    void clearDop() {
+        if (usbDop != null) changeDop(null, UiStrings.t("已关闭 DoP"));
+    }
+
+    private void changeDop(DopWire.Connection consent, String notice) {
+        long at = position();
+        clearOutput();
+        abandonFocus();
+        endForeground();
+        stagedPosition = at;
+        restoredPause = current() != null;
+        usbNativeDsd = false;
+        usbDop = consent;
+        message = notice;
         publish();
     }
 
@@ -821,7 +851,7 @@ public final class PlaybackService extends Service {
             throw new IllegalStateException(UiStrings.t("请先连接并授权支持原生 DSD 的 USB DAC，等 USB 音量操作结束"));
         if (usbNativeDsd == enabled) return;
         long at = position();
-        usbDop=false;
+        usbDop = null;
         usbNativeDsd = enabled;
         if (current() != null && (playing || ready || preparing)) {
             clearOutput();
@@ -881,7 +911,7 @@ public final class PlaybackService extends Service {
         if (device != null && usbSelection != null && device.equals(usbExclusiveDevice())) return;
         if (device == null && usbSelection == null) return;
         usbSelection = device == null ? null : new UsbRoute(device, usbSerial(device));
-        usbDop=false;
+        usbDop = null;
         usbNativeDsd = false;
         routeFallbackNotice = "";
         loadUsbProfile(false);
@@ -910,7 +940,7 @@ public final class PlaybackService extends Service {
 
     private void resetUsbSelectionToSystem() {
         usbSelection = null;
-        usbDop=false;
+        usbDop = null;
         usbNativeDsd = false;
         loadUsbProfile(false);
         usbGain = Math.min(usbGain, USB_DEFAULT_GAIN);
@@ -1351,6 +1381,11 @@ public final class PlaybackService extends Service {
             return;
         }
         UsbDevice selectedUsb = usbExclusiveDevice();
+        if (usbDop != null && (!usbDop.matches(selectedUsb) || !usbManager.hasPermission(selectedUsb))) {
+            usbDop = null;
+            fail(UiStrings.t("原 DoP 连接已断开。请重新选择输出设备。"));
+            return;
+        }
         if (usbExclusiveRequested() && (selectedUsb == null || usbManager == null || !usbManager.hasPermission(selectedUsb))) {
             if(!binding.isEmpty()){fail("本组 USB 输出已断开");return;}
             resetUsbSelectionToSystem();
@@ -1360,7 +1395,7 @@ public final class PlaybackService extends Service {
         } else {
             routeFallbackNotice = "";
         }
-        UsbPlaybackTarget usb = selectedUsb == null ? null : new UsbPlaybackTarget(usbManager, selectedUsb,usbDop);
+        UsbPlaybackTarget usb = selectedUsb == null ? null : new UsbPlaybackTarget(usbManager, selectedUsb, usbDop);
         prepareForeground();
         if (!foreground) return;
         preparing = true;
@@ -1373,7 +1408,7 @@ public final class PlaybackService extends Service {
         checkpoint(false, stagedPosition);
         publish();
         sourceRenderStartedAt = SystemClock.elapsedRealtime();
-        boolean rawRequested = usbNativeDsd||usbDop;
+        boolean rawRequested = usbNativeDsd || usbDop != null;
         boolean useDspHints = !diagnosticDspHintsDisabled;
         boolean preferFloat = usb == null && preferFloat(track, nextRoute);
         boolean rawPcmCue = options.dsd > 0 && rawRequested && usb != null && usb.supportsNativeDsd();
@@ -1425,7 +1460,8 @@ public final class PlaybackService extends Service {
                     UsbDsfSource dsd = new UsbDsfSource(new android.os.ParcelFileDescriptor.AutoCloseInputStream(fd));
                     if (!usb.dsdRate(dsd.dsdRate)) {
                         dsd.close();
-                        throw new IOException(UiStrings.t("当前 DAC 的原生 DSD 档位不支持此位率。请关闭原生模式后用 PCM 监听此音源。"));
+                        throw new IOException(usb.dop ? UiStrings.t("当前 USB 连接未启用音源所需的 DoP 载波")
+                                : UiStrings.t("当前 DAC 的原生 DSD 档位不支持此位率。请关闭原生模式后用 PCM 监听此音源。"));
                     }
                     if (!main.post(() -> startNativeDsd(currentTicket, dsd, usb))) dsd.close();
                     return;
@@ -2561,7 +2597,7 @@ public final class PlaybackService extends Service {
         usbSelection = null;
         usbDigitalGain = usbGain = USB_DEFAULT_GAIN;
         usbVolumeMode = "digital";
-        usbDop=false;
+        usbDop = null;
         usbNativeDsd = false;
     }
 
@@ -2937,6 +2973,7 @@ public final class PlaybackService extends Service {
     @Override public void onDestroy() {
         if (!skipTeardownCheckpoint) checkpoint(false);
         destroyed = true;
+        usbDop = null;
         if (phoneCastController != null) phoneCastController.stopPhoneCast();
         UiStrings.removeListener(playbackLanguageChanged);
         if (playbackLyrics != null) playbackLyrics.close();

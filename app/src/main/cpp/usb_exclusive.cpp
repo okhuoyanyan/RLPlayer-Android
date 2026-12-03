@@ -298,12 +298,23 @@ public:
         finished_ = true;
     }
 
-    void enable_dop(){
-        if(streaming_||endpoint_.rawDsd||endpoint_.channels!=2||
-           (endpoint_.bits!=24&&endpoint_.bits!=32)||
-           !(rate_==176400||rate_==192000||rate_==352800||rate_==384000||rate_==705600||rate_==768000))
+    void enable_dop() {
+        switch (rate_) {
+        case 176400: case 192000:
+        case 352800: case 384000:
+        case 705600: case 768000:
+        case 1411200: case 1536000:
+        case 2822400: case 3072000:
+            break;
+        default:
             throw std::invalid_argument("DoP 载波规格不符");
-        dop_=true;
+        }
+        if (streaming_ || endpoint_.rawDsd || endpoint_.channels != 2 ||
+            (endpoint_.bits != 24 && endpoint_.bits != 32) ||
+            (endpoint_.subslot != 3 && endpoint_.subslot != 4) ||
+            endpoint_.subslot < endpoint_.bits / 8)
+            throw std::invalid_argument("DoP 载波规格不符");
+        dop_ = true;
     }
 
     void enable_payload_audit() {
@@ -407,8 +418,8 @@ public:
             ",\"claimedRangeStep\":" + std::to_string(range_step_) +
             ",\"clockVerified\":true,\"outEndpoint\":" + std::to_string(endpoint_.out) +
             ",\"clockValidity\":" + (clock_valid_ ? "true" : "null") +
-            ",\"format\":\"" + (endpoint_.rawDsd ? "DSD_U32_BE" : "PCM") + "\"" +
-            ",\"dsdRate\":" + std::to_string(endpoint_.rawDsd ? rate_ * 32 : 0) +
+            ",\"format\":\"" + (dop_ ? "DoP" : endpoint_.rawDsd ? "DSD_U32_BE" : "PCM") + "\"" +
+            ",\"dsdRate\":" + std::to_string(dop_ ? rate_ * 16 : endpoint_.rawDsd ? rate_ * 32 : 0) +
             ",\"feedbackEndpoint\":" + std::to_string(endpoint_.feedback) +
             ",\"submittedFrames\":" + std::to_string(submitted_.load()) +
             ",\"completedFrames\":" + std::to_string(completed_.load()) +

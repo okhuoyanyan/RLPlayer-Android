@@ -1,6 +1,7 @@
 package org.rlplayer.android;
 
 import android.content.Context;
+import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
 import android.os.SystemClock;
 import java.io.IOException;
@@ -16,8 +17,88 @@ final class DacWireChecks {
                 "USB name controls and whitespace");
         check("USB".equals(UsbExclusive.cleanDisplayName(null, "USB"))
                 && "USB".equals(UsbExclusive.cleanDisplayName(" \u0007\0乱码", "USB")), "USB name fallback");
-        check(DopWire.known("RME","ADI-2 DAC FS")&&!DopWire.known("Generic","ADI-2 DAC FS")
-                &&!DopWire.known(null,null)&&!DopWire.rate(49152000),"unknown receiver or rate");
+        checkDopConnection();
+        checkDopPacking();
+        if("pack".equals(mode))return "PASS DoP carrier and connection checks, 20,000 stereo frames with exact 24/32-bit payload";
+        UsbManager m=c.getSystemService(UsbManager.class);
+        var devices=UsbExclusive.devices(m);
+        check(devices.size()==1,"expected one external DAC");
+        var d=devices.get(0);
+        check(m.hasPermission(d),"USB access needed");
+        var target=new UsbPlaybackTarget(m,d);
+        check(!target.dop,"a USB device must default to no DoP authorization");
+        TreeSet<Integer> rates=new TreeSet<>(),channels=new TreeSet<>();
+        for(var f:UsbExclusive.formats(m,d)){rates.add(f.rate);channels.add(f.channels);}
+        String info="USB "+UsbExclusive.describe(d)+" PCM "+rates+" channels "+channels+" native "
+                +UsbExclusive.nativeDsdFeedback(d);
+        if("describe".equals(mode))return info;
+        if("policy".equals(mode)){
+            StringBuilder report=new StringBuilder("PASS safe selection ");
+            for(int hz:new int[]{1536000,1411200}){
+                int[] selected=target.choose(hz,2,32,hz/32,0);
+                check(selected[0]==hz/2&&selected.length==4&&selected[2]==hz,"policy "+Arrays.toString(selected));
+                report.append(Arrays.toString(selected));
+            }
+            return report+" DoP not armed";
+        }
+        return measure(m,d,mode,duration);
+    }
+
+    private static void checkDopConnection() {
+        for(int base:new int[]{44100,48000})for(int multiple:new int[]{64,128,256,512,1024}){
+            int raw=base*multiple, carrier=raw/16;
+            check(DopWire.rate(raw)&&!DopWire.rate(raw-1)&&!DopWire.rate(raw+1),"exact DoP rate "+raw);
+            check(DopWire.supportsCarrier(carrier,2,24,true,false)
+                    && DopWire.supportsCarrier(carrier,2,32,true,false),"verified stereo carrier "+carrier);
+        }
+        for(int raw:new int[]{0,-2822400,44100*32,48000*96,44100*2048,Integer.MAX_VALUE})
+            check(!DopWire.rate(raw),"invalid DoP multiplier "+raw);
+        check(!DopWire.supportsCarrier(176401,2,24,true,false)
+                && !DopWire.supportsCarrier(176400,4,24,true,false)
+                && !DopWire.supportsCarrier(176400,2,16,true,false)
+                && !DopWire.supportsCarrier(176400,2,24,false,false)
+                && !DopWire.supportsCarrier(176400,2,24,true,true),"invalid or blocked DoP carrier");
+
+        Set<Integer> reported=new LinkedHashSet<>(Arrays.asList(3072000,176400,384000,192000,48000,176401));
+        check(DopWire.levels(reported).equals(Arrays.asList(64,128,1024)),"sorted unique DoP levels");
+        var armed=new DopWire.Connection("/dev/bus/usb/001/005",5,0x1234,0x5678,reported,128);
+        check(armed.matches("/dev/bus/usb/001/005",5,0x1234,0x5678)
+                && !armed.matches((UsbDevice)null)
+                && !armed.matches(null,5,0x1234,0x5678)
+                && !armed.matches("/dev/bus/usb/001/006",5,0x1234,0x5678)
+                && !armed.matches("/dev/bus/usb/001/005",6,0x1234,0x5678)
+                && !armed.matches("/dev/bus/usb/001/005",5,0x4321,0x5678)
+                && !armed.matches("/dev/bus/usb/001/005",5,0x1234,0x8765),
+                "DoP authorization must match only the selected USB connection");
+        check(armed.allows(2822400)&&armed.allows(3072000)&&armed.allows(6144000)
+                && !armed.allows(5644800)&&!armed.allows(49152000)&&!armed.allows(2822401),
+                "DoP authorization must honor exact family, rate and selected limit");
+        reported.clear();
+        reported.add(352800);
+        check(armed.allows(2822400)&&armed.allows(6144000)&&!armed.allows(5644800),
+                "changes to original carrier set changed an active authorization");
+
+        for(int invalid:new int[]{0,32,96,2048}){
+            try{
+                new DopWire.Connection("test",5,0x1234,0x5678,Collections.singleton(176400),invalid);
+                throw new AssertionError("accepted invalid DoP upper limit "+invalid);
+            }catch(IllegalArgumentException expected){}
+        }
+        for(Set<Integer> invalid:Arrays.asList(Collections.<Integer>emptySet(),Collections.singleton(176401))){
+            try{
+                new DopWire.Connection("test",5,0x1234,0x5678,invalid,64);
+                throw new AssertionError("accepted connection without a legal carrier");
+            }catch(IllegalArgumentException expected){}
+        }
+    }
+
+    private static void checkDopPacking() throws IOException {
+        byte[] word={1,2,3,4,5,6,7,8};
+        byte[] packed24=new byte[12],packed32=new byte[16];
+        check(DopWire.pack(word,8,packed24,24)==12 && Arrays.equals(packed24,
+                new byte[]{2,1,5,6,5,5,4,3,(byte)0xfa,8,7,(byte)0xfa}),"exact 24-bit DoP bytes");
+        check(DopWire.pack(word,8,packed32,32)==16 && Arrays.equals(packed32,
+                new byte[]{0,2,1,5,0,6,5,5,0,4,3,(byte)0xfa,0,8,7,(byte)0xfa}),"exact 32-bit DoP bytes");
         byte[] src=new byte[80000];
         new Random(12).nextBytes(src);
         for(int width:new int[]{3,4}){
@@ -31,28 +112,11 @@ final class DacWireChecks {
         }
         try{DopWire.pack(src,7,new byte[16],32);throw new AssertionError();}
         catch(IOException expected){}
-        if("pack".equals(mode))return "PASS 20,000 stereo DoP frames, 24/32 bit markers and payload, invalid receiver and length rejected";
-        UsbManager m=c.getSystemService(UsbManager.class);
-        var devices=UsbExclusive.devices(m);
-        check(devices.size()==1,"expected one external DAC");
-        var d=devices.get(0);
-        check(m.hasPermission(d),"USB access needed");
-        TreeSet<Integer> rates=new TreeSet<>(),channels=new TreeSet<>();
-        for(var f:UsbExclusive.formats(m,d)){rates.add(f.rate);channels.add(f.channels);}
-        String info="USB "+UsbExclusive.describe(d)+" PCM "+rates+" channels "+channels+" native "
-                +UsbExclusive.nativeDsdFeedback(d)+" DoP eligible "+DopWire.known(d);
-        if("describe".equals(mode))return info;
-        if("policy".equals(mode)){
-            var target=new UsbPlaybackTarget(m,d);
-            StringBuilder report=new StringBuilder("PASS safe selection ");
-            for(int hz:new int[]{1536000,1411200}){
-                int[] selected=target.choose(hz,2,32,hz/32,0);
-                check(selected[0]==hz/2&&selected.length==4&&selected[2]==hz,"policy "+Arrays.toString(selected));
-                report.append(Arrays.toString(selected));
-            }
-            check(!new UsbPlaybackTarget(m,d,true).dsdRate(2822400),"DoP unexpectedly allowed");
-            return report+" unknown DoP rejected";
-        }
+        try{DopWire.pack(word,8,new byte[15],32);throw new AssertionError();}
+        catch(IOException expected){}
+    }
+
+    private static String measure(UsbManager m,UsbDevice d,String mode,String duration)throws Exception{
         boolean dsd=mode.startsWith("dsd");
         int clock=Integer.parseInt(mode.substring(3));
         int transport=dsd?clock/32:clock;

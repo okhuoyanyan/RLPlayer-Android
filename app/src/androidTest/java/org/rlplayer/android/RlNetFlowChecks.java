@@ -95,7 +95,8 @@ final class RlNetFlowChecks {
                     && ExperienceUiChecks.has(test, UiStrings.t("遥控电脑版")), 5000, "separate cast and remote control entries");
             check(!ExperienceUiChecks.has(test, "在电脑继续听"), "retired PC-library handoff is still offered in casting");
             if (!network) {
-                capture(test, activity, "cast", portrait);
+                // The first cast menu is separate from the RLNet destination sheet.
+                RemoteModeUiChecks.screenshot(test, activity, "rl-cast");
                 return "layout=" + (portrait ? "portrait" : "landscape") + " bottomGapDp=" + gap;
             }
             String pcName = args.getString("rlnet_fixture");
@@ -251,7 +252,12 @@ final class RlNetFlowChecks {
         if (portrait) { RemoteModeUiChecks.screenshot(test, activity, "rl-" + label); return; }
         android.view.Window window = activity.getWindow();
         if (label.equals("cast")) {
-            Object sheet = field(MainActivity.class, "destinationSheet").get(activity);
+            Field destination = field(MainActivity.class, "destinationSheet");
+            PlayerSheet sheet = onUi(test, () -> {
+                try { return (PlayerSheet) destination.get(activity); }
+                catch (IllegalAccessException failure) { throw new AssertionError(failure); }
+            });
+            check(sheet != null && onUi(test, sheet::showing), "RLNet destination sheet is not showing");
             window = ((PlayerDialog) field(PlayerSheet.class, "dialog").get(sheet)).getWindow();
         }
         test.waitForIdleSync();

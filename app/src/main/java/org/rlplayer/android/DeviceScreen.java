@@ -18,9 +18,11 @@ import android.widget.TextView;
 
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -34,6 +36,9 @@ final class DeviceScreen {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService reader = Executors.newSingleThreadExecutor();
     private TextView engineTitle, engineValue, outputTitle, outputValue, routeName;
+    private PlayerSheet dopSheet;
+    private UsbDevice dopDevice;
+    private PlaybackService dopService;
     private final AudioDeviceCallback audioDevices = new AudioDeviceCallback() {
         @Override public void onAudioDevicesAdded(AudioDeviceInfo[] devices) { outputChanged(devices); }
         @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] devices) { outputChanged(devices); }
@@ -59,6 +64,10 @@ final class DeviceScreen {
             UsbDevice dev = Build.VERSION.SDK_INT >= 33
                     ? intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice.class)
                     : intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+            if (dopSheet != null && (dev == null || dopDevice.equals(dev))) {
+                dopSheet.dismiss();
+                host.toast(UiStrings.t("USB 连接已变化，请重新选择 DoP。"));
+            }
             main.removeCallbacks(refreshOutputs);
             main.postDelayed(refreshOutputs, 120);
             host.onUsbHardwareChanged(attached, dev);
@@ -83,6 +92,7 @@ final class DeviceScreen {
     }
 
     void close() {
+        if (dopSheet != null) dopSheet.dismiss();
         endReceive();
         access.close();
         host.unregisterReceiver(changes);
@@ -187,7 +197,7 @@ final class DeviceScreen {
             for (UsbDevice dev : usbDevices) {
                 boolean active = exclusive && service != null && dev.equals(service.usbExclusiveDevice());
                 sheet.option(product(dev),
-                        active ? UiStrings.t("USB 独占已启用 · 点击管理音量、原生 DSD 与规格")
+                        active ? UiStrings.t("USB 独占已启用 · 点击管理音量、DoP、原生 DSD 与规格")
                                 : UiStrings.t("点击授予权限并启用 USB 独占直通"),
                         active, () -> {
                             if (active) deviceMenu(dev);
@@ -205,17 +215,7 @@ final class DeviceScreen {
                     if (!nativePlaying) {
                         sheet.option(UiStrings.t("独占音量设置"), volumeDescription(service), false, () -> gainMenu(dev));
                     }
-                    boolean knownDop=DopWire.known(dev);
-                    sheet.option("DoP 封装输出",knownDop?"仅对本次 USB 独占连接生效":"未确认此型号支持，禁止发送",service.dopRequested(),()->{
-                        if(service.dopRequested()){service.setDop(false);return;}
-                        if(!knownDop){host.toast("仅支持标识匹配的 RME ADI-2 DAC 系列");return;}
-                        host.dialog().setTitle("确认 DAC 已支持 DoP")
-                                .setMessage("请先断开功放或调低 DAC 实体音量。手机不能调节 DSD 音量。仅在 DAC 屏幕显示 DSD 后恢复音量。")
-                                .setNegativeButton("取消",null).setPositiveButton("启用本次连接",(v,i)->{
-                                    if(!dev.equals(service.usbExclusiveDevice()))return;
-                                    try{service.setDop(true);}catch(Exception e){host.toast("设备已变化，不能启用");}
-                                }).show();
-                    });
+                    dopOption(sheet, service, dev);
                     if (service.usbNativeDsdAvailable()) {
                         sheet.option(UiStrings.t("原生 DSD"),
                                 service.usbNativeDsdRequested() ? UiStrings.t("已开启 · 使用 DAC 实体旋钮")
@@ -313,6 +313,7 @@ final class DeviceScreen {
 
     void update(PlaybackService.State state) {
         outputSettings.updateHealth(state);
+        if (dopSheet != null && !currentDopDevice(dopService, dopDevice)) dopSheet.dismiss();
         if (engineTitle == null) return;
         PlaybackService.ProcessingFacts f = state == null ? null : state.processingFacts;
         boolean exclusive = f != null && f.usbExclusive;
@@ -321,13 +322,12 @@ final class DeviceScreen {
                 : state != null && state.outputDevice != null && !state.outputDevice.isEmpty()
                 ? state.outputDevice : UiStrings.t("等待 Android 报告输出"));
         set(engineTitle, f != null && f.engineVerified ? UiStrings.t("引擎处理") : UiStrings.t("引擎目标"));
-        set(engineValue, f != null && f.usbNativeDsdActive ? (f.sourceBits > 1 ? UiStrings.t("PCM 转原生 DSD")
-                : f.sourceRate == f.usbNativeDsdRate ? UiStrings.t("DSD 原速直送") : UiStrings.t("DSD 重调制")) : state == null || state.targetRate <= 0 ? UiStrings.t("待播放")
+        set(engineValue, f != null && f.usbNativeDsdActive ? (f.sourceBits > 1 ? (f.usbDop ? UiStrings.t("PCM 转 DSD · DoP")
+                : UiStrings.t("PCM 转原生 DSD")) : f.sourceRate == f.usbNativeDsdRate ? UiStrings.t("DSD 原速直送") : UiStrings.t("DSD 重调制")) : state == null || state.targetRate <= 0 ? UiStrings.t("待播放")
                 : state.dsdMultiple > 0 ? "DSD" + state.dsdMultiple : MainActivity.rate(state.targetRate));
         set(outputTitle, exclusive ? UiStrings.t("USB 实际送出") : UiStrings.t("Android 接收"));
         if (exclusive) set(outputValue, f.usbCompletedFrames == 0 ? UiStrings.t("待播放")
-                : f.usbNativeDsdActive ? SignalChainData.nativeDsdFormat(f.usbNativeDsdRate)
-                : UiStrings.f("%1$s · %2$s 位", MainActivity.rate(f.usbRate), f.usbBits));
+                : usbOutputFormat(f));
         else set(outputValue, state == null || state.monitorRate <= 0 ? UiStrings.t("待播放")
                 : MainActivity.rate(state.monitorRate) + (f != null && f.floatPlaybackBypass
                 ? UiStrings.t(" · 32 位浮点") : f != null && f.monitorBits > 0 ? UiStrings.f(" · %1$s 位", f.monitorBits) : ""));
@@ -335,6 +335,14 @@ final class DeviceScreen {
 
     private static void set(TextView view, String text) {
         if (!text.contentEquals(view.getText())) view.setText(text);
+    }
+
+    private static String usbOutputFormat(PlaybackService.ProcessingFacts facts) {
+        if (!facts.usbNativeDsdActive)
+            return UiStrings.f("%1$s · PCM %2$s 位", MainActivity.rate(facts.usbRate), facts.usbBits);
+        String dsd = SignalChainData.nativeDsdFormat(facts.usbNativeDsdRate);
+        return facts.usbDop ? UiStrings.f("DoP · %1$s · %2$s 载波", dsd, MainActivity.rate(facts.usbRate))
+                : UiStrings.f("原生 DSD · %1$s", dsd);
     }
 
     private void metric(LinearLayout row, TextView title, TextView value) {
@@ -478,8 +486,9 @@ final class DeviceScreen {
         if (active) {
             PlaybackService service = host.outputService();
             boolean nativePlaying = host.playback() != null && host.playback().processingFacts.usbNativeDsdActive;
-            if (nativePlaying) host.line(sheet.body, null, UiStrings.t("当前音量"), UiStrings.t("原生 DSD · 使用 DAC 实体音量"), null);
+            if (nativePlaying) host.line(sheet.body, null, UiStrings.t("当前音量"), UiStrings.t("DSD · 使用 DAC 实体音量"), null);
             else sheet.option(UiStrings.t("独占音量设置"), volumeDescription(service), false, () -> gainMenu(dev));
+            dopOption(sheet, service, dev);
             if (service.usbNativeDsdAvailable()) {
                 sheet.option(UiStrings.t("原生 DSD"), service.usbNativeDsdRequested() ? UiStrings.t("本次连接已开启 · 原生播放时使用 DAC 旋钮")
                         : UiStrings.t("未开启 · 支持 DSF 直送和音乐台 PCM 转 DSD"), service.usbNativeDsdRequested(),
@@ -488,6 +497,111 @@ final class DeviceScreen {
         }
         sheet.option(UiStrings.t("查看输出规格"), UiStrings.t("设备可选格式与正在使用的格式"), false, () -> specs(dev));
         sheet.present();
+    }
+
+    private void dopOption(PlayerSheet sheet, PlaybackService service, UsbDevice dev) {
+        boolean enabled = service.dopRequested();
+        sheet.option(UiStrings.t("DoP 封装输出"), enabled ? UiStrings.t("本次连接已开启 · 更改上限或关闭")
+                : UiStrings.t("按 DAC 厂商说明确认 DoP 上限 · 仅本次连接"), enabled, () -> dopMenu(service, dev));
+    }
+
+    private boolean currentDopDevice(PlaybackService service, UsbDevice dev) {
+        return !host.closed() && !host.remoteMode() && service != null && host.outputService() == service
+                && service.usbExclusiveRequested() && dev.equals(service.usbExclusiveDevice()) && hasUsbAccess(dev);
+    }
+
+    private boolean hasUsbAccess(UsbDevice dev) {
+        if (usbManager == null) return false;
+        UsbDevice attached = usbManager.getDeviceList().get(dev.getDeviceName());
+        return attached != null && attached.getDeviceId() == dev.getDeviceId()
+                && attached.getVendorId() == dev.getVendorId() && attached.getProductId() == dev.getProductId()
+                && usbManager.hasPermission(attached);
+    }
+
+    private List<UsbExclusive.Format> availableFormats(PlaybackService service, UsbDevice dev) throws IOException {
+        if (service != null && service.usbSessionActive() || !UsbPlaybackTarget.LANE.tryLock())
+            return UsbExclusive.lastFormats(dev);
+        try {
+            return UsbExclusive.formats(usbManager, dev);
+        } finally {
+            UsbPlaybackTarget.LANE.unlock();
+        }
+    }
+
+    private void dopMenu(PlaybackService service, UsbDevice dev) {
+        if (!currentDopDevice(service, dev)) {
+            host.toast(UiStrings.t("请先为当前 DAC 授权并启用 USB 独占。"));
+            return;
+        }
+        if (dopSheet != null) dopSheet.dismiss();
+        PlayerSheet sheet = new PlayerSheet(host, UiStrings.t("DoP 封装输出"));
+        dopSheet = sheet;
+        dopService = service;
+        dopDevice = dev;
+        sheet.onDismiss(() -> {
+            if (dopSheet == sheet) {
+                dopSheet = null;
+                dopService = null;
+                dopDevice = null;
+            }
+        });
+        renderDopMenu(sheet, service, dev, null, UiStrings.t("正在读取可用于 DoP 的 USB 载波档位…"));
+        sheet.present();
+        reader.execute(() -> {
+            try {
+                boolean active = service.usbSessionActive();
+                List<UsbExclusive.Format> formats = availableFormats(service, dev);
+                Set<Integer> carriers = DopWire.carriers(formats);
+                String reason = active && formats.isEmpty()
+                        ? UiStrings.t("本次传输没有缓存的载波档位，请停止播放后重试。")
+                        : UiStrings.t("当前连接没有可用的 DoP 载波档位。");
+                main.post(() -> showDopResult(sheet, service, dev, carriers, reason));
+            } catch (IOException | RuntimeException | LinkageError unavailable) {
+                main.post(() -> showDopResult(sheet, service, dev, Collections.emptySet(),
+                        UiStrings.t("无法读取当前 DAC 的载波档位，请检查连接后重试。")));
+            }
+        });
+    }
+
+    private void showDopResult(PlayerSheet sheet, PlaybackService service, UsbDevice dev, Set<Integer> carriers, String reason) {
+        if (dopSheet != sheet || !sheet.showing()) return;
+        if (!currentDopDevice(service, dev)) {
+            sheet.dismiss();
+            if (!host.closed()) host.toast(UiStrings.t("USB 连接已变化，请重新选择 DoP。"));
+            return;
+        }
+        sheet.updateBody(() -> renderDopMenu(sheet, service, dev, carriers, reason));
+    }
+
+    private void renderDopMenu(PlayerSheet sheet, PlaybackService service, UsbDevice dev, Set<Integer> carriers, String reason) {
+        sheet.body.removeAllViews();
+        host.hint(sheet.body, UiStrings.f("%1$s · 请先查阅厂商说明并调低 DAC 的实体音量。只选择厂商明确支持的 DoP 最高档位。设置仅对本次 USB 连接有效。", product(dev)));
+        host.hint(sheet.body, UiStrings.t("以下档位仅表示 USB 接口可提供相应载波。原生 DSD 或高采样率 PCM 规格无法证明 DAC 支持 DoP。"));
+        if (service.dopRequested()) sheet.option(UiStrings.t("关闭 DoP"), "", false, () -> {
+            if (currentDopDevice(service, dev)) {
+                service.clearDop();
+                host.refreshDevice();
+                host.refreshOutputIndicator();
+            } else host.toast(UiStrings.t("USB 连接已变化。"));
+        });
+        List<Integer> levels = carriers == null ? Collections.emptyList() : DopWire.levels(carriers);
+        if (levels.isEmpty()) host.hint(sheet.body, reason);
+        for (int level : levels) {
+            sheet.option(UiStrings.f("确认 DoP 最高 DSD%1$s", level), "", false, () -> {
+                if (!currentDopDevice(service, dev)) {
+                    host.toast(UiStrings.t("USB 连接已变化，DoP 未启用。"));
+                    return;
+                }
+                try {
+                    service.setDop(dev, carriers, level);
+                    host.refreshDevice();
+                    host.refreshOutputIndicator();
+                } catch (Exception unavailable) {
+                    host.toast(UiStrings.t("当前 USB 连接无法启用所选 DoP 档位。"));
+                }
+            });
+        }
+        sheet.option(UiStrings.t("取消"), "", false, () -> {});
     }
 
     private void nativeDsdMenu(UsbDevice dev) {
@@ -646,22 +760,20 @@ final class DeviceScreen {
         PlayerSheet sheet = new PlayerSheet(host, UiStrings.t("输出规格"));
         host.line(sheet.body, "usb", product(dev), UsbExclusive.describe(dev), null);
         PlaybackService.State state = host.playback();
-        if (state != null && state.processingFacts.usbExclusive && host.outputService() != null && dev.equals(host.outputService().usbExclusiveDevice())) {
+        PlaybackService service = host.outputService();
+        if (state != null && state.processingFacts.usbExclusive && service != null && dev.equals(service.usbExclusiveDevice())) {
             PlaybackService.ProcessingFacts f = state.processingFacts;
             host.line(sheet.body, null, UiStrings.t("USB 实际送出"), f.usbCompletedFrames == 0 ? UiStrings.t("等待播放数据")
-                    : f.usbNativeDsdActive ? UiStrings.f("%1$s · 1 位原生 DSD", MainActivity.dsdRate(f.usbNativeDsdRate))
-                    : UiStrings.f("%1$s · PCM %2$s 位", MainActivity.rate(f.usbRate), f.usbBits), null);
+                    : usbOutputFormat(f), null);
             sheet.option(UiStrings.t("传输详情"), UiStrings.t("时钟回读、缓冲和已完成的音频帧"), false, () -> diagnostics(dev));
         }
-        if (usbManager.hasPermission(dev)) {
+        if (hasUsbAccess(dev)) {
             android.widget.TextView available = host.ui().label(UiStrings.t("正在读取 DAC 支持的格式…"), 13, host.ui().copy, false);
             available.setPadding(0, host.ui().dp(8), 0, host.ui().dp(14)); sheet.body.addView(available);
             reader.execute(() -> {
                 String summary;
                 try {
-                    List<UsbExclusive.Format> formats = UsbExclusive.lastFormats(dev);
-                    if (formats.isEmpty() && (state == null || !state.processingFacts.usbSessionActive))
-                        formats = UsbExclusive.formats(usbManager, dev);
+                    List<UsbExclusive.Format> formats = availableFormats(service, dev);
                     java.util.SortedMap<Integer, TreeSet<Integer>> reported = new java.util.TreeMap<>(), candidates = new java.util.TreeMap<>();
                     boolean limited = false;
                     for (UsbExclusive.Format f : formats) {
@@ -682,7 +794,10 @@ final class DeviceScreen {
                     summary = lines.toString();
                 } catch (IOException | RuntimeException e) { summary = UiStrings.f("读取 DAC 规格失败 · %1$s", e.getMessage()); }
                 final String text = summary;
-                host.runOnUiThread(() -> { if (!host.closed() && sheet.showing()) available.setText(text); });
+                main.post(() -> {
+                    if (!host.closed() && sheet.showing()) available.setText(hasUsbAccess(dev)
+                            ? text : UiStrings.t("所选 USB DAC 已断开。"));
+                });
             });
         } else sheet.option(UiStrings.t("读取 DAC 支持的格式"), UiStrings.t("首次读取需要授权此 USB 设备"), false, () -> request(dev, () -> specs(dev)));
         FloatDecodePolicy.Profile profile = FloatDecodePolicy.usbProfile(host, dev);
@@ -721,7 +836,8 @@ final class DeviceScreen {
                     if (f.usbSessionActive && !f.usbStats.isEmpty()) {
                         try {
                             org.json.JSONObject s = new org.json.JSONObject(f.usbStats);
-                            long pending = Math.max(0, s.getLong("submittedFrames") - s.getLong("completedFrames"));
+                            long completed = s.getLong("completedFrames");
+                            long pending = Math.max(0, s.getLong("submittedFrames") - completed);
                             int hz = s.getInt("clockRate");
                             long drains = VerifiedOutputFormats.outputQueueDrains(s);
                             String alternate = "";
@@ -737,7 +853,15 @@ final class DeviceScreen {
                             } else if ("set-interface-pending".equals(s.optString("altVerifiedBy"))) {
                                 alternate = UiStrings.t("\n接口档位   等待传输确认");
                             }
-                            detail = UiStrings.f("DAC 时钟   %1$s\n接口格式   %2$s%3$s\n传输中缓冲   %4$s\nUSB 已完成   %5$s 帧\n音频传输错误   %6$s 次\n应用供给欠载   %7$s 次\nUSB 发送队列空过   %8$s", (s.optBoolean("clockVerified") ? MainActivity.rate(hz) : UiStrings.t("待回读")), (f.usbNativeDsdActive ? UiStrings.f("原生 DSD · %1$s", MainActivity.dsdRate(f.usbNativeDsdRate)) : UiStrings.f("PCM %1$s 位", f.usbBits)), alternate, (hz > 0 ? Math.round(1000.0 * pending / hz) + " ms" : UiStrings.t("待回读")), f.usbCompletedFrames, s.getLong("errors"), f.usbUnderruns, (drains < 0 ? UiStrings.t("次数未知") : UiStrings.f("%1$s 次", drains)));
+                            String sent = f.usbDop ? UiStrings.f("%1$s 载波帧", completed)
+                                    : f.usbNativeDsdActive ? UiStrings.f("%1$s DSD 传输帧", completed)
+                                    : UiStrings.f("%1$s PCM 帧", completed);
+                            detail = UiStrings.f("DAC 时钟   %1$s\n接口格式   %2$s%3$s\n传输中缓冲   %4$s\nUSB 已完成   %5$s\n音频传输错误   %6$s 次\n应用供给欠载   %7$s 次\nUSB 发送队列空过   %8$s",
+                                    s.optBoolean("clockVerified") ? MainActivity.rate(hz) : UiStrings.t("待回读"),
+                                    usbOutputFormat(f), alternate,
+                                    hz > 0 ? Math.round(1000.0 * pending / hz) + " ms" : UiStrings.t("待回读"),
+                                    sent, s.getLong("errors"), f.usbUnderruns,
+                                    drains < 0 ? UiStrings.t("次数未知") : UiStrings.f("%1$s 次", drains));
                         } catch (org.json.JSONException incomplete) { detail = UiStrings.t("等待本次传输统计。"); }
                     }
                 }

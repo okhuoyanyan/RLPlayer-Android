@@ -20,6 +20,7 @@ public final class UsbExclusive {
     private static List<Format> lastFormats = Collections.emptyList();
     static synchronized List<Format> lastFormats(UsbDevice device) {
         return lastDevice != null && device != null && device.equals(lastDevice)
+                && device.getDeviceId() == lastDevice.getDeviceId()
                 && device.getVendorId() == lastDevice.getVendorId() && device.getProductId() == lastDevice.getProductId()
                 ? lastFormats : Collections.emptyList();
     }
@@ -28,7 +29,7 @@ public final class UsbExclusive {
         lastDevice = null; lastFormats = Collections.emptyList();
     }
     private static final int[] RATES = {44100, 48000, 88200, 96000, 176400, 192000,
-            352800, 384000, 705600, 768000, 1411200, 1536000};
+            352800, 384000, 705600, 768000, 1411200, 1536000, 2822400, 3072000};
 
     public static List<UsbDevice> devices(UsbManager manager) {
         if (manager == null) return Collections.emptyList();
@@ -88,6 +89,11 @@ public final class UsbExclusive {
             return ZiSanPcmPolicy.blocksNativePcm(knownZiSanFirmware, rate, alternate.rawDsd, alternate.alternative);
         }
 
+        boolean dopCarrier() {
+            return alternate.pcm && !alternate.rawDsd
+                    && DopWire.supportsCarrier(rate, channels, bits, clockVerified, blockedPcm());
+        }
+
         boolean allowedForStudio(int requestedRate) {
             return !blockedPcm() && ZiSanPcmPolicy.allowedForStudio(
                     knownZiSanFirmware, requestedRate, rate, bits, alternate.alternative);
@@ -109,7 +115,8 @@ public final class UsbExclusive {
         if (manager == null || device == null || !manager.hasPermission(device))
             throw new IOException(UiStrings.t("尚未授权访问所选 USB DAC"));
         UsbDevice attached = manager.getDeviceList().get(device.getDeviceName());
-        if (attached == null || attached.getDeviceId() != device.getDeviceId())
+        if (attached == null || attached.getDeviceId() != device.getDeviceId()
+                || attached.getVendorId() != device.getVendorId() || attached.getProductId() != device.getProductId())
             throw new IOException(UiStrings.t("所选 USB DAC 已断开"));
         UsbDeviceConnection connection = manager.openDevice(attached);
         if (connection == null) throw new IOException(UiStrings.t("无法打开所选 USB DAC"));
@@ -133,6 +140,7 @@ public final class UsbExclusive {
             int key = candidate.configuration << 16 | candidate.control << 8 | candidate.clock;
             byte[] range = ranges.computeIfAbsent(key, unused -> rateRange(connection, candidate));
             for (int rate : RATES) {
+                if (rate > 1536000 && (rawFeedback != 0 || range.length == 0)) continue;
                 long neededFrames = (rate + packetsPerSecond - 1L) / packetsPerSecond;
                 if (neededFrames * candidate.channels * candidate.subslot > candidate.outPacket
                         || (range.length != 0 ? !inRange(rate, range) : rate > 768000 && !ziSan)) continue;
@@ -167,12 +175,12 @@ public final class UsbExclusive {
     }
 
     public static Session open(UsbManager manager, UsbDevice device, int rate, int channels, int bits) throws IOException {
-        return open(manager, device, rate, channels, bits, 0, false);
+        return open(manager, device, rate, channels, bits, 0, false, false);
     }
 
     static Session openSourcePcm(UsbManager manager, UsbDevice device, int rate, int channels, int bits,
                                  boolean compatibility) throws IOException {
-        return open(manager, device, rate, channels, bits, 0, compatibility);
+        return open(manager, device, rate, channels, bits, 0, compatibility, false);
     }
 
     static boolean zisanPcm16In32(boolean knownFirmware, int rate, int channels, int bits) {
@@ -182,7 +190,13 @@ public final class UsbExclusive {
     static Session openNativeDsd(UsbManager manager, UsbDevice device, int dsdRate) throws IOException {
         if (!nativeDsdRateSupported(device, dsdRate))
             throw new IOException(UiStrings.t("此 USB DAC 没有已知的原生 DSD 档位可用于当前位率"));
-        return open(manager, device, dsdRate / 32, 2, 32, nativeDsdFeedback(device), false);
+        return open(manager, device, dsdRate / 32, 2, 32, nativeDsdFeedback(device), false, false);
+    }
+
+    static Session openDop(UsbManager manager, UsbDevice device, int dsdRate, DopWire.Connection consent) throws IOException {
+        if (consent == null || !consent.matches(device) || !consent.allows(dsdRate))
+            throw new IOException(UiStrings.t("本次 USB 连接未启用音源所需的 DoP 档位"));
+        return open(manager, device, dsdRate / 16, 2, 0, 0, false, true);
     }
 
     private static boolean ziSan(UsbDevice device) {
@@ -269,7 +283,7 @@ public final class UsbExclusive {
     }
 
     private static Session open(UsbManager manager, UsbDevice device, int rate, int channels, int bits,
-                                int rawFeedback, boolean compatibility) throws IOException {
+                                int rawFeedback, boolean compatibility, boolean dop) throws IOException {
         UsbDeviceConnection connection = connect(manager, device);
         try {
             IOException failure = null;
@@ -280,7 +294,8 @@ public final class UsbExclusive {
             int selectedBits = wide ? 32 : bits;
             boolean knownFirmware = ziSanV19b && ZiSanPcmPolicy.matches(device.getVendorId(), device.getProductId(), descriptor);
             for (Format choice : formats(connection, rawFeedback, ziSanV19b, descriptor, knownFirmware)) {
-                if (choice.rate != rate || choice.channels != channels || choice.bits != selectedBits
+                if (choice.rate != rate || choice.channels != channels
+                        || (dop ? !choice.dopCarrier() : choice.bits != selectedBits)
                         || wide && (choice.alternate.alternative != 1 || choice.alternate.subslot != 4)) continue;
                 if (choice.blockedPcm()) {
                     failure = new IOException(UiStrings.t("此 ZiSan 的当前高采样率 PCM 档已停用。请选择其他输出规格。"));
@@ -288,12 +303,22 @@ public final class UsbExclusive {
                 }
                 try {
                     long handle = UsbExclusiveNative.open(connection.getFileDescriptor(), choice.endpointDescription(ziSanV19b), rate);
-                    return new Session(handle, choice, ziSanV19b);
+                    Session session = new Session(handle, choice, ziSanV19b, dop);
+                    if (dop) {
+                        try {
+                            session.enableDop();
+                        } catch (IOException error) {
+                            session.close();
+                            throw error;
+                        }
+                    }
+                    return session;
                 } catch (IOException error) {
                     failure = error;
                 }
             }
             if (failure != null) throw failure;
+            if (dop) throw new IOException(UiStrings.t("当前设备没有为音源声明可用的双声道 DoP 载波"));
             throw new IOException(rawFeedback != 0 ? UiStrings.t("USB DAC 未声明指定原生 DSD 交替设置") : UiStrings.t("USB DAC 未声明可用的 UAC2 PCM 交替设置"));
         } finally { connection.close(); }
     }
@@ -304,10 +329,10 @@ public final class UsbExclusive {
         final boolean ziSanProcessedDsd1024;
         private final Object state = new Object();
         private long handle;
-        private Session(long handle, Format format, boolean ziSanV19b) {
+        private Session(long handle, Format format, boolean ziSanV19b, boolean dop) {
             this.handle = handle;
             rate = format.rate; channels = format.channels; bits = format.bits;
-            highRateZiSanPcm = ziSanV19b && !format.alternate.rawDsd && channels == 2 && bits == 32
+            highRateZiSanPcm = !dop && ziSanV19b && !format.alternate.rawDsd && channels == 2 && bits == 32
                     && format.alternate.subslot == 4 && (rate == 1411200 || rate == 1536000);
             ziSanProcessedDsd1024 = ziSanV19b && format.alternate.rawDsd && format.alternate.alternative == 4
                     && (rate == 1411200 || rate == 1536000);

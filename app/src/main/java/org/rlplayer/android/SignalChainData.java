@@ -101,7 +101,7 @@ final class SignalChainData {
             String original = pcmInput ? pcmRate(sourceClock) : nativeDsdFormat(sourceClock);
             boolean sent = facts.usbCompletedFrames > 0;
             String status = state.paused ? UiStrings.t("已暂停") : state.buffering ? UiStrings.t("正在缓冲") : sent ? UiStrings.t("正在播放") : UiStrings.t("准备播放");
-            SignalChainData data = new SignalChainData(facts.usbDop?status+" · DoP":UiStrings.f("%1$s · 原生 DSD", status),
+            SignalChainData data = new SignalChainData(UiStrings.f(facts.usbDop ? "%1$s · DoP" : "%1$s · 原生 DSD", status),
                     original + " → " + speed + " → USB DAC", sent ? SignalChainTone.NORMAL : SignalChainTone.UNKNOWN);
             data.result(result, resultDetail(result, true));
             String file = UiStrings.f("%1$s\n双声道 %2$s", state.track.title, defined(facts.sourceFormat, pcmInput ? "PCM" : "DSD"));
@@ -125,7 +125,9 @@ final class SignalChainData {
                     processing + ("filter".equals(gpuNode) ? gpuDetail(facts) : ""),
                     result == SignalChainTone.NO ? SignalChainTone.NO : result == SignalChainTone.DIRECT ? SignalChainTone.YES : SignalChainTone.NORMAL,
                     "filter".equals(gpuNode));
-            data.put("android", UiStrings.t("USB 独占传输"), sent ? facts.usbDop?"DoP · 已完成 "+facts.usbCompletedFrames*2+" 载波帧":UiStrings.f("原生 DSD · 已完成 %1$s 帧", facts.usbCompletedFrames)
+            data.put("android", UiStrings.t("USB 独占传输"), sent ? facts.usbDop
+                    ? UiStrings.f("DoP · 已完成 %1$s 载波帧", facts.usbCompletedFrames * 2)
+                    : UiStrings.f("原生 DSD · 已完成 %1$s 帧", facts.usbCompletedFrames)
                     : UiStrings.t("等待 USB 音频帧回报"), result == SignalChainTone.DIRECT ? SignalChainTone.YES : SignalChainTone.NORMAL, false);
             data.put("route", UiStrings.t("实际输出设备"), UiStrings.f("%1$s\n音量由 DAC 实体旋钮控制%2$s", defined(facts.outputDevice, "USB DAC")
                     + (sent ? UiStrings.f("\nUSB 载波时钟 %1$s", MainActivity.rate(facts.usbRate)) : ""), usbQueueDetail(state)), false);

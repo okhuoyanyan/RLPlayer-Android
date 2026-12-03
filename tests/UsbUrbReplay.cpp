@@ -465,6 +465,8 @@ std::vector<unsigned> normal(bool raw, int rate, int max_group = 32, int invalid
         output.write(payload.data() + offset, std::min<size_t>(7632, payload.size() - offset));
     output.finish();
     check_wire(output, raw ? 0x69 : 0);
+    require(output.stats().find(raw ? "\"format\":\"DSD_U32_BE\"" : "\"format\":\"PCM\"") != std::string::npos
+            && stat_is(output, "dsdRate", raw ? rate * 32 : 0), "ordinary PCM or native DSD statistics changed");
     require(stat_is(output, "invalidFeedbackPackets", invalid_after >= 0 ? 1 : 0),
             "unexpected invalid feedback count");
     const int actual_group = std::min(max_group, 16);
@@ -547,7 +549,9 @@ void dop_carrier(int rate, size_t width, size_t subslot) {
     auto device = endpoint(false, false);
     device.bits = static_cast<int>(width * 8);
     device.subslot = static_cast<int>(subslot);
-    constexpr size_t frames = 8002;
+    device.packet = ((rate + 7999) / 8000) * 2 * device.subslot;
+    require(device.packet <= 3072, "test requires more than a high-speed USB microframe can carry");
+    constexpr size_t frames = 16002;
     const size_t frame_bytes = 2 * width;
     const auto input = dop_source(frames, width);
     Transport output(device, rate);
@@ -558,6 +562,12 @@ void dop_carrier(int rate, size_t width, size_t subslot) {
     require(sim.accepted > 0, "multi-write DoP was not queued before finish");
     output.finish();
     check_layout_completion(output, frames, 2 * subslot, 2);
+    require(std::all_of(sim.packet_lengths.begin(), sim.packet_lengths.end(),
+                        [&](unsigned size) { return size <= static_cast<unsigned>(device.packet); }),
+            "DoP packet exceeds reported endpoint capacity");
+    require(output.stats().find("\"format\":\"DoP\"") != std::string::npos
+            && stat_is(output, "dsdRate", rate * 16) && stat_is(output, "clockRate", rate),
+            "DoP transport format or rate was reported incorrectly");
     const auto wire = dop_source(frames, subslot);
     require(std::equal(wire.begin(), wire.end(), sim.wire.begin()),
             "DoP payload bytes or marker phase changed across writes or USB packets");
@@ -612,6 +622,27 @@ void dop_rejects_wrong_endpoint() {
         catch (const std::invalid_argument&) { rejected = true; }
         require(rejected && sim.wire.empty() && sim.accepted == 0,
                 "DoP enabled on an unsupported channel count or carrier clock");
+    }
+}
+
+void dop_rejects_small_endpoint() {
+    for (const int rate : {1411200, 1536000, 2822400, 3072000}) {
+        for (const int subslot : {3, 4}) {
+            sim = {};
+            auto device = endpoint(false, false);
+            device.bits = subslot * 8;
+            device.subslot = subslot;
+            // One byte below the largest nominal microframe, even when its average would fit.
+            device.packet = ((rate + 7999) / 8000) * 2 * subslot - 1;
+            Transport output(device, rate);
+            bool rejected = false;
+            try { output.open(5); }
+            catch (const std::runtime_error& error) {
+                rejected = std::string(error.what()).find("包容量不足") != std::string::npos;
+            }
+            require(rejected && sim.alternate == 0 && sim.wire.empty() && sim.accepted == 0,
+                    "undersized endpoint was not rejected before streaming");
+        }
     }
 }
 
@@ -1291,7 +1322,8 @@ int main() {
             test_case(name.c_str(), [=] { multichannel_pcm(channels, bits); });
         }
     }
-    for (const int rate : {176400, 192000, 352800, 384000, 705600, 768000}) {
+    for (const int rate : {176400, 192000, 352800, 384000, 705600, 768000,
+                           1411200, 1536000, 2822400, 3072000}) {
         for (const size_t width : {3, 4}) {
             const auto name = "dop_" + std::to_string(rate) + "hz_" + std::to_string(width) + "byte";
             test_case(name.c_str(), [=] { dop_carrier(rate, width, width); });
@@ -1301,6 +1333,7 @@ int main() {
     }
     test_case("dop_rejects_bad_markers_padding_and_lengths", dop_rejects_bad_payload);
     test_case("dop_rejects_wrong_channel_count_and_carrier", dop_rejects_wrong_endpoint);
+    test_case("dop_rejects_insufficient_high_rate_endpoint_capacity", dop_rejects_small_endpoint);
     test_case("sparse_usb_actual_stereo_pilots", [] { sparse_pcm<Transport>(false); });
     test_case("sparse_usb_actual_silence_control", [] { sparse_pcm<Transport>(true); });
     test_case("dsd_0ms_negative_control_native_payload", [] { a_b_preroll<Transport>(false, false, false); });
