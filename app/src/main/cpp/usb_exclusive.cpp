@@ -157,9 +157,13 @@ public:
         frame_bytes_(endpoint.channels * endpoint.subslot), input_bytes_(endpoint.channels * (endpoint.bits / 8)) {}
     ~Transport() { close(); }
 
+    void open_clock_control(int source) {
+        duplicate_fd(source);
+        claim_control();
+    }
+
     void open(int source) {
-        fd_ = fcntl(source, F_DUPFD_CLOEXEC, 0);
-        if (fd_ < 0) fail("复制 Android 授权 USB 描述符");
+        duplicate_fd(source);
         const int packet_base = base_packets(fd_);
         packet_rate_ = packet_base >> (endpoint_.interval - 1);
         nominal_ = static_cast<double>(rate_) / packet_rate_;
@@ -170,10 +174,7 @@ public:
         if (control(0x80, 8, 0, 0, &configured, 1) != 1 || configured != endpoint_.configuration)
             throw std::runtime_error("USB 实际配置与描述符不匹配");
 
-        control_driver_ = driver(endpoint_.control);
-        stream_driver_ = driver(endpoint_.stream);
-        claim(endpoint_.control);
-        claimed_control_ = true;
+        claim_control();
         claim(endpoint_.stream);
         claimed_stream_ = true;
         set_alt(0);
@@ -318,8 +319,10 @@ public:
     }
 
     void enable_payload_audit() {
-        if (streaming_ || sparse_audit_.load() || endpoint_.rawDsd || endpoint_.channels != 2 || endpoint_.subslot != 4)
-            throw std::invalid_argument("PCM payload audit requires an idle stereo 32-bit USB subslot");
+        if (streaming_ || sparse_audit_.load() ||
+            (!dop_ && (endpoint_.rawDsd || endpoint_.channels != 2 || endpoint_.subslot != 4)))
+            throw std::invalid_argument(dop_ ? "DoP payload audit requires an idle DoP stream" :
+                "PCM payload audit requires an idle stereo 32-bit USB subslot");
         payload_audit_.store(true);
     }
 
@@ -489,6 +492,64 @@ private:
         std::array<unsigned, 2> occupied_tenths{};
     };
 
+    struct DopPayloadAudit {
+        uint64_t packets = 0, wire_frames = 0, media_frames = 0;
+        uint64_t non_idle_media_frames = 0, tail_idle_errors = 0;
+        uint64_t marker_errors = 0, stereo_marker_errors = 0, padding_errors = 0;
+        int first_marker = -1, last_media_marker = -1, last_wire_marker = -1;
+    };
+
+    void audit_dop_payload(const Urb& urb) {
+        std::lock_guard lock(payload_mutex_);
+        auto& audit = dop_payload_;
+        const auto* data = static_cast<const uint8_t*>(urb.request->buffer);
+        const size_t width = endpoint_.subslot;
+        size_t media_remaining = urb.input_frames;
+        for (int packet = 0; packet < urb.request->number_of_packets; ++packet) {
+            const size_t length = urb.request->iso_frame_desc[packet].length;
+            for (size_t offset = 0; offset < length; offset += frame_bytes_) {
+                const auto* left = data + offset + width;
+                const auto* right = left + width;
+                const uint8_t expected = audit.wire_frames % 2 ? 0xfa : 0x05;
+                const uint8_t left_marker = left[-1], right_marker = right[-1];
+                const bool non_idle = le(left - 3, 2) != 0x6969 || le(right - 3, 2) != 0x6969;
+                if (audit.wire_frames == 0) audit.first_marker = left_marker;
+                audit.last_wire_marker = left_marker;
+                if (media_remaining) {
+                    --media_remaining;
+                    ++audit.media_frames;
+                    audit.last_media_marker = left_marker;
+                    audit.non_idle_media_frames += non_idle;
+                } else {
+                    audit.tail_idle_errors += non_idle;
+                }
+                audit.marker_errors += left_marker != expected || right_marker != expected;
+                audit.stereo_marker_errors += left_marker != right_marker;
+                audit.padding_errors += width == 4 && (left[-4] || right[-4]);
+                ++audit.wire_frames;
+            }
+            data += length;
+            ++audit.packets;
+        }
+    }
+
+    std::string dop_payload_stats() const {
+        const auto& audit = dop_payload_;
+        const auto marker = [](int value) { return value < 0 ? "null" : std::to_string(value); };
+        return ",\"dopPayloadTap\":\"iso_urb_submitted\",\"dopPayloadFrames\":" + std::to_string(audit.media_frames) +
+            ",\"dopPayloadPackets\":" + std::to_string(audit.packets) +
+            ",\"dopWireFrames\":" + std::to_string(audit.wire_frames) +
+            ",\"dopPaddingFrames\":" + std::to_string(audit.wire_frames - audit.media_frames) +
+            ",\"dopMarkerErrors\":" + std::to_string(audit.marker_errors) +
+            ",\"dopStereoMarkerErrors\":" + std::to_string(audit.stereo_marker_errors) +
+            ",\"dopPaddingErrors\":" + std::to_string(audit.padding_errors) +
+            ",\"dopNonIdleMediaFrames\":" + std::to_string(audit.non_idle_media_frames) +
+            ",\"dopTailIdleErrors\":" + std::to_string(audit.tail_idle_errors) +
+            ",\"dopFirstMarker\":" + marker(audit.first_marker) +
+            ",\"dopLastMediaMarker\":" + marker(audit.last_media_marker) +
+            ",\"dopLastWireMarker\":" + marker(audit.last_wire_marker);
+    }
+
     void audit_payload(const uint8_t* data, size_t frames) {
         std::lock_guard lock(payload_mutex_);
         for (size_t frame = 0; frame < frames && payload_windows_.size() < 120; ++frame, data += 8) {
@@ -514,6 +575,7 @@ private:
     std::string payload_stats() const {
         if (!payload_audit_.load()) return {};
         std::lock_guard lock(payload_mutex_);
+        if (dop_) return dop_payload_stats();
         std::string stats = ",\"payloadTap\":\"iso_urb_submitted\",\"payloadWindows\":[";
         for (size_t i = 0; i < payload_windows_.size(); ++i) {
             const auto& window = payload_windows_[i];
@@ -673,6 +735,18 @@ private:
         if (ioctl(fd_, USBDEVFS_SETINTERFACE, &requested) < 0) fail("设置 USB 音频交替接口");
     }
 
+    void duplicate_fd(int source) {
+        fd_ = fcntl(source, F_DUPFD_CLOEXEC, 0);
+        if (fd_ < 0) fail("复制 Android 授权 USB 描述符");
+    }
+
+    void claim_control() {
+        control_driver_ = driver(endpoint_.control);
+        stream_driver_ = driver(endpoint_.stream);
+        claim(endpoint_.control);
+        claimed_control_ = true;
+    }
+
     std::string driver(int interface) {
         usbdevfs_getdriver current{};
         current.interface = interface;
@@ -694,6 +768,9 @@ private:
 
     void reconnect(int interface, const std::string& previous) noexcept {
         if (previous != "snd-usb-audio") return;
+        usbdevfs_getdriver current{};
+        current.interface = interface;
+        if (ioctl(fd_, USBDEVFS_GETDRIVER, &current) == 0 || errno != ENODATA) return;
         usbdevfs_ioctl request{interface, USBDEVFS_CONNECT, nullptr};
         ioctl(fd_, USBDEVFS_IOCTL, &request);
     }
@@ -1040,7 +1117,10 @@ private:
                 preroll_submitted_packets_.fetch_add(count);
                 preroll_submitted_frames_.fetch_add(urb.preroll_frames);
             } else {
-                if (payload_audit_.load()) audit_payload(urb.data.data(), urb.input_frames);
+                if (payload_audit_.load()) {
+                    if (dop_) audit_dop_payload(urb);
+                    else audit_payload(urb.data.data(), urb.input_frames);
+                }
                 if (sparse_audit_.load()) audit_sparse(urb.data.data(), urb.input_frames, submitted_.load());
                 pending_offset_ += consumed;
                 submitted_.fetch_add(urb.input_frames);
@@ -1118,6 +1198,7 @@ private:
     std::atomic<bool> payload_audit_{false};
     std::atomic<bool> sparse_audit_{false};
     mutable std::mutex payload_mutex_;
+    DopPayloadAudit dop_payload_;
     PayloadWindow current_payload_;
     std::vector<PayloadWindow> payload_windows_;
     int sparse_stride_ = 1;
@@ -1144,6 +1225,17 @@ void java_error(JNIEnv* env, const std::exception& error) {
 #define JNI_USB(name) Java_org_rlplayer_android_UsbExclusiveNative_##name
 extern "C" JNIEXPORT jint JNICALL JNI_USB(speed)(JNIEnv* env, jclass, jint fd) {
     try { return base_packets(fd); } catch (const std::exception& error) { java_error(env, error); return 0; }
+}
+
+extern "C" JNIEXPORT jlong JNICALL JNI_USB(claimClockControl)(JNIEnv* env, jclass, jint fd, jint control, jint stream) {
+    try {
+        Endpoint endpoint{};
+        endpoint.control = control;
+        endpoint.stream = stream;
+        auto probe = std::make_unique<Transport>(endpoint, 0);
+        probe->open_clock_control(fd);
+        return reinterpret_cast<jlong>(probe.release());
+    } catch (const std::exception& error) { java_error(env, error); return 0; }
 }
 
 extern "C" JNIEXPORT jlong JNICALL JNI_USB(open)(JNIEnv* env, jclass, jint fd, jintArray values, jint rate) {

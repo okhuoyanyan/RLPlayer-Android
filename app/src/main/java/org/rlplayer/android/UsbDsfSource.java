@@ -31,7 +31,7 @@ final class UsbDsfSource implements AutoCloseable {
             readFully(header, 0);
             header.flip();
             if (tag(header) != 0x44534420 || header.getLong() != 28 || header.getLong() != length)
-                throw new IOException(UiStrings.t("原生 USB DSD 需要可定位的有效 DSF 文件"));
+                throw new IOException(UiStrings.t("DSF 头部或文件大小异常"));
             long metadata = header.getLong();
             if (tag(header) != 0x666d7420 || header.getLong() != 52 || header.getInt() != 1 || header.getInt() != 0
                     || header.getInt() != 2 || header.getInt() != 2) throw new IOException(UiStrings.t("仅支持未压缩双声道 DSF"));

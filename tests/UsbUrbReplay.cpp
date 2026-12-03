@@ -124,6 +124,10 @@ struct UsbSimulation {
         int packets, bytes;
         size_t offset;
     };
+    struct Interface {
+        std::string driver;
+        bool claimed = false;
+    };
 
     int alternate = 0;
     int clock = 1536000;
@@ -154,7 +158,16 @@ struct UsbSimulation {
     bool hold_recovery = false;
     bool stall_on_poll = false;
     bool virtual_feedback_ready = false;
+    bool range_requires_claim = false;
+    bool detach_stream_with_control = false;
+    int range_error = 0;
+    int disconnect_claim_error = 0;
+    int set_clock_calls = 0;
+    int urb_submit_calls = 0;
+    std::map<unsigned, Interface> interfaces;
+    std::vector<std::pair<int, unsigned>> interface_calls;
     std::function<void()> on_poll;
+    std::function<void(usbdevfs_urb&)> on_output_submit;
     std::deque<usbdevfs_urb*> submitted;
     std::map<usbdevfs_urb*, LiveRequest> live;
     std::vector<uint8_t> wire;
@@ -231,8 +244,13 @@ int control(usbdevfs_ctrltransfer& transfer) {
     }
     if (transfer.value != 0x100) return -1;
     if (transfer.request == 2) {
-        if (transfer.type != 0xa1 || transfer.size < 14) return -1;
+        if (sim.range_error || (sim.range_requires_claim && !sim.interfaces[transfer.index & 0xffu].claimed)) {
+            errno = sim.range_error ? sim.range_error : EPIPE;
+            return -1;
+        }
+        if (transfer.type != 0xa1 || (transfer.size != 2 && transfer.size < 14)) return -1;
         write_le(data, 2, 1);
+        if (transfer.size == 2) return 2;
         write_le(data + 2, 4, 44100);
         write_le(data + 6, 4, 1536000);
         write_le(data + 10, 4, 1);
@@ -241,8 +259,10 @@ int control(usbdevfs_ctrltransfer& transfer) {
     if (transfer.request != 1 || transfer.size != 4) return -1;
     if (transfer.type == 0xa1)
         write_le(data, 4, sim.clock);
-    else
+    else {
+        ++sim.set_clock_calls;
         sim.clock = read_le(data, 4);
+    }
     return 4;
 }
 
@@ -268,6 +288,7 @@ int submit(usbdevfs_urb* request) {
         ++sim.accepted;
         if (sim.accepted == sim.hold_on_accept) sim.hold_output_completion = true;
         if (sim.accepted == sim.pressure_on_accept) sim.pressure = true;
+        if (sim.on_output_submit) sim.on_output_submit(*request);
         const auto* bytes = static_cast<const uint8_t*>(request->buffer);
         sim.live.emplace(request, UsbSimulation::LiveRequest{request->buffer, request->number_of_packets,
                                                             request->buffer_length, sim.wire.size()});
@@ -322,26 +343,78 @@ int replay_ioctl(int, int operation, void* data = nullptr) {
     switch (operation) {
     case USBDEVFS_GET_SPEED:
         return 3;
-    case USBDEVFS_GETDRIVER:
+    case USBDEVFS_GETDRIVER: {
+        auto& query = *static_cast<usbdevfs_getdriver*>(data);
+        const auto& driver = sim.interfaces[query.interface].driver;
+        if (!driver.empty()) {
+            std::strncpy(query.driver, driver.c_str(), sizeof(query.driver) - 1);
+            return 0;
+        }
         errno = ENODATA;
         return -1;
-    case USBDEVFS_SETINTERFACE:
-        sim.alternate = static_cast<usbdevfs_setinterface*>(data)->alt;
+    }
+    case USBDEVFS_SETINTERFACE: {
+        const auto& setting = *static_cast<usbdevfs_setinterface*>(data);
+        sim.interface_calls.emplace_back(operation, setting.interface);
+        sim.alternate = setting.alt;
         return 0;
+    }
     case USBDEVFS_CONTROL:
         return control(*static_cast<usbdevfs_ctrltransfer*>(data));
     case USBDEVFS_SUBMITURB:
+        ++sim.urb_submit_calls;
         return submit(static_cast<usbdevfs_urb*>(data));
     case USBDEVFS_DISCARDURB:
         sim.hold_output_completion = false;
         return 0;
     case USBDEVFS_REAPURBNDELAY:
         return reap(static_cast<void**>(data));
-    case USBDEVFS_CLAIMINTERFACE:
-    case USBDEVFS_DISCONNECT_CLAIM:
-    case USBDEVFS_IOCTL:
-    case USBDEVFS_RELEASEINTERFACE:
+    case USBDEVFS_CLAIMINTERFACE: {
+        const auto iface = *static_cast<unsigned*>(data);
+        sim.interface_calls.emplace_back(operation, iface);
+        auto& state = sim.interfaces[iface];
+        if (state.claimed || !state.driver.empty()) {
+            errno = EBUSY;
+            return -1;
+        }
+        state.claimed = true;
         return 0;
+    }
+    case USBDEVFS_DISCONNECT_CLAIM: {
+        const auto& request = *static_cast<usbdevfs_disconnect_claim*>(data);
+        sim.interface_calls.emplace_back(operation, request.interface);
+        auto& state = sim.interfaces[request.interface];
+        if (sim.disconnect_claim_error) {
+            errno = sim.disconnect_claim_error;
+            return -1;
+        }
+        require(request.flags == USBDEVFS_DISCONNECT_CLAIM_IF_DRIVER && state.driver == request.driver,
+                "USB replay attempted to detach the wrong driver");
+        state.driver.clear();
+        state.claimed = true;
+        if (sim.detach_stream_with_control && request.interface == 0) sim.interfaces[1].driver.clear();
+        return 0;
+    }
+    case USBDEVFS_IOCTL: {
+        const auto& request = *static_cast<usbdevfs_ioctl*>(data);
+        require(request.ioctl_code == USBDEVFS_CONNECT, "USB replay received an unsupported interface ioctl");
+        sim.interface_calls.emplace_back(request.ioctl_code, request.interface);
+        auto& state = sim.interfaces[request.interface];
+        if (state.claimed || !state.driver.empty()) {
+            errno = EBUSY;
+            return -1;
+        }
+        state.driver = "snd-usb-audio";
+        return 0;
+    }
+    case USBDEVFS_RELEASEINTERFACE: {
+        const auto iface = *static_cast<unsigned*>(data);
+        sim.interface_calls.emplace_back(operation, iface);
+        auto& state = sim.interfaces[iface];
+        require(state.claimed, "USB replay attempted to release an unclaimed interface");
+        state.claimed = false;
+        return 0;
+    }
     default:
         throw std::logic_error("USB replay received an unsupported ioctl");
     }
@@ -451,6 +524,79 @@ void test_case(const char* name, Function function) {
         ++failed;
         std::cerr << "FAIL " << name << ": " << error.what() << '\n';
     }
+}
+
+enum class ClockProbe { success, coupled_driver, range_error, claim_error };
+
+void probe_clock_without_streaming(ClockProbe scenario) {
+    sim = {};
+    const int original_clock = 48000;
+    const int original_alt = 2;
+    sim.clock = original_clock;
+    sim.alternate = original_alt;
+    sim.range_requires_claim = true;
+    sim.detach_stream_with_control = scenario == ClockProbe::coupled_driver;
+    sim.interfaces[0].driver = sim.interfaces[1].driver = "snd-usb-audio";
+    if (scenario == ClockProbe::claim_error) sim.disconnect_claim_error = EACCES;
+
+    // GET_RANGE is issued on the same USB file used from Java, while the
+    // native handle claims the interface via a duplicated descriptor.
+    uint8_t bytes[14]{};
+    usbdevfs_ctrltransfer range{0xa1, 2, 0x100, 0x400, 2, 250, bytes};
+    require(replay_ioctl(5, USBDEVFS_CONTROL, &range) == -1 && errno == EPIPE,
+            "unclaimed GET_RANGE unexpectedly succeeded");
+    JNIEnv env;
+    const auto close_probe = [](Transport* probe) {
+        JNI_USB(close)(nullptr, nullptr, reinterpret_cast<jlong>(probe));
+    };
+    {
+        const auto handle = JNI_USB(claimClockControl)(&env, nullptr, 5, 0, 1);
+        std::unique_ptr<Transport, decltype(close_probe)> probe(reinterpret_cast<Transport*>(handle), close_probe);
+        if (scenario == ClockProbe::claim_error) {
+            require(!probe && env.ExceptionCheck(), "failed claim returned a usable probe handle");
+        } else {
+            require(probe && !env.ExceptionCheck() && sim.interfaces[0].claimed && !sim.interfaces[1].claimed,
+                    "GET_RANGE probe must claim only the audio control interface");
+            if (scenario == ClockProbe::range_error) {
+                sim.range_error = EPIPE;
+                require(replay_ioctl(5, USBDEVFS_CONTROL, &range) == -1 && errno == EPIPE,
+                        "simulated GET_RANGE error was not preserved");
+            } else {
+                require(replay_ioctl(5, USBDEVFS_CONTROL, &range) == 2 && read_le(bytes, 2) == 1,
+                        "failed to read the claimed device range header");
+                range.size = sizeof(bytes);
+                require(replay_ioctl(5, USBDEVFS_CONTROL, &range) == sizeof(bytes)
+                        && read_le(bytes + 2, 4) == 44100 && read_le(bytes + 6, 4) == 1536000
+                        && read_le(bytes + 10, 4) == 1, "claimed GET_RANGE did not read the actual device limits");
+            }
+        }
+    }
+
+    std::vector<std::pair<int, unsigned>> expected{{USBDEVFS_CLAIMINTERFACE, 0}, {USBDEVFS_DISCONNECT_CLAIM, 0}};
+    if (scenario != ClockProbe::claim_error) {
+        expected.emplace_back(USBDEVFS_RELEASEINTERFACE, 0);
+        expected.emplace_back(USBDEVFS_CONNECT, 0);
+        if (scenario == ClockProbe::coupled_driver) expected.emplace_back(USBDEVFS_CONNECT, 1);
+    }
+    require(sim.interface_calls == expected && sim.alternate == original_alt && sim.clock == original_clock
+            && sim.set_clock_calls == 0 && sim.urb_submit_calls == 0,
+            "clock discovery changed the clock/alternate, submitted an URB or touched an unrelated interface");
+    require(!sim.interfaces[0].claimed && !sim.interfaces[1].claimed
+            && sim.interfaces[0].driver == "snd-usb-audio" && sim.interfaces[1].driver == "snd-usb-audio",
+            "clock discovery did not restore the original kernel driver bindings");
+
+    sim.range_error = sim.disconnect_claim_error = 0;
+    {
+        Transport output(endpoint(false, false), 176400);
+        output.open(5);
+        const auto source = source_bytes(1024);
+        output.write(source.data(), source.size());
+        output.finish();
+        check_wire(output, 0, source);
+    }
+    require(sim.clock == original_clock && sim.urb_submit_calls > 0 && !sim.interfaces[0].claimed
+            && !sim.interfaces[1].claimed && sim.interfaces[0].driver == "snd-usb-audio"
+            && sim.interfaces[1].driver == "snd-usb-audio", "normal playback after the probe did not clean up");
 }
 
 std::vector<unsigned> normal(bool raw, int rate, int max_group = 32, int invalid_after = -1) {
@@ -568,6 +714,8 @@ void dop_carrier(int rate, size_t width, size_t subslot) {
     require(output.stats().find("\"format\":\"DoP\"") != std::string::npos
             && stat_is(output, "dsdRate", rate * 16) && stat_is(output, "clockRate", rate),
             "DoP transport format or rate was reported incorrectly");
+    require(output.stats().find("\"dopPayloadTap\"") == std::string::npos,
+            "ordinary DoP playback activated the payload audit");
     const auto wire = dop_source(frames, subslot);
     require(std::equal(wire.begin(), wire.end(), sim.wire.begin()),
             "DoP payload bytes or marker phase changed across writes or USB packets");
@@ -579,6 +727,121 @@ void dop_carrier(int rate, size_t width, size_t subslot) {
                     "short final DoP packet has incorrect idle bytes, padding or marker phase");
         }
     }
+}
+
+std::vector<uint8_t> dop_idle_source(size_t frames, size_t width) {
+    auto input = dop_source(frames, width);
+    for (size_t end = width; end <= input.size(); end += width)
+        input[end - 3] = input[end - 2] = 0x69;
+    return input;
+}
+
+void check_dop_stats(const Transport& output, size_t frame_bytes, long media_frames, long non_idle_media) {
+    const long wire_frames = sim.wire.size() / frame_bytes;
+    const auto stats = output.stats();
+    require(stats.find("\"dopPayloadTap\":\"iso_urb_submitted\"") != std::string::npos &&
+            stats.find("\"payloadTap\"") == std::string::npos,
+            "DoP audit did not report the submitted payload tap independently of PCM");
+    require(stat_is(output, "dopPayloadPackets", sim.packet_lengths.size()) &&
+            stat_is(output, "dopPayloadFrames", media_frames) &&
+            stat_is(output, "dopWireFrames", wire_frames) &&
+            stat_is(output, "dopPaddingFrames", wire_frames - media_frames) &&
+            stat_is(output, "submittedFrames", media_frames) &&
+            stat_is(output, "scheduledFrames", wire_frames),
+            "DoP audit counted unsubmitted packets or included tail padding with media frames");
+    require(stat_is(output, "dopNonIdleMediaFrames", non_idle_media),
+            "DoP audit did not count non-idle media separately from tail padding");
+    require(wire_frames && media_frames &&
+            stat_is(output, "dopFirstMarker", sim.wire[frame_bytes / 2 - 1]) &&
+            stat_is(output, "dopLastMediaMarker", sim.wire[media_frames * frame_bytes - frame_bytes / 2 - 1]) &&
+            stat_is(output, "dopLastWireMarker", sim.wire[wire_frames * frame_bytes - frame_bytes / 2 - 1]),
+            "DoP audit head or tail marker differs from the submitted packet bytes");
+}
+
+void check_dop_audit_errors(const Transport& output, long markers, long stereo, long padding, long tail_idle) {
+    require(stat_is(output, "dopMarkerErrors", markers) &&
+            stat_is(output, "dopStereoMarkerErrors", stereo) &&
+            stat_is(output, "dopPaddingErrors", padding) &&
+            stat_is(output, "dopTailIdleErrors", tail_idle),
+            "DoP audit did not report the expected per-frame errors");
+}
+
+enum class DopAuditCase { Idle, NonIdle, Corrupt };
+
+void dop_payload_audit(size_t width, size_t subslot, DopAuditCase test = DopAuditCase::Idle) {
+    sim = {};
+    sim.hold_on_accept = 1;
+    auto device = endpoint(false, false);
+    device.bits = static_cast<int>(width * 8);
+    device.subslot = static_cast<int>(subslot);
+    Transport output(device, 176400);
+    output.open(5);
+    output.enable_dop();
+    output.enable_payload_audit();
+    constexpr size_t frames = 1602;
+    const size_t frame_bytes = subslot * 2;
+    const bool non_idle = test == DopAuditCase::NonIdle;
+    const bool corrupt = test == DopAuditCase::Corrupt;
+    auto input = non_idle ? dop_source(frames, width) : dop_idle_source(frames, width);
+    if (corrupt) {
+        input[width - 3] ^= 1;
+        size_t packet_boundary = 0, urb_boundary = 0;
+        sim.on_output_submit = [&, packet_boundary, urb_boundary](usbdevfs_urb& request) mutable {
+            const size_t start = sim.wire.size() / frame_bytes;
+            const size_t count = request.buffer_length / frame_bytes;
+            if (start == 0) {
+                packet_boundary = request.iso_frame_desc[0].length / frame_bytes;
+                urb_boundary = count;
+            }
+            auto* data = static_cast<uint8_t*>(request.buffer);
+            for (size_t local = 0; local < count; ++local) {
+                const size_t frame = start + local;
+                auto* left = data + local * frame_bytes + subslot;
+                auto* right = left + subslot;
+                if (frame == packet_boundary - 1 || frame == packet_boundary ||
+                    frame == urb_boundary - 1 || frame == urb_boundary) {
+                    left[-1] ^= 0xff;
+                    right[-1] ^= 0xff;
+                }
+                if (frame == frames - 1) right[-1] ^= 0xff;
+                if (frame == frames) {
+                    right[-2] ^= 1;
+                    if (subslot == 4) left[-4] = 1;
+                }
+            }
+        };
+    }
+    for (size_t frame = 0; frame < frames; frame += 406)
+        output.write(input.data() + frame * 2 * width, std::min<size_t>(406, frames - frame) * 2 * width);
+    const auto progress = output.progress();
+    require(sim.accepted >= 2 && sim.first_group_bytes / frame_bytes % 2 == 1 &&
+            progress[0] > 0 && progress[1] == 0,
+            "positive submission tap check requires queued, uncompleted URBs with an odd carrier phase");
+    check_dop_stats(output, frame_bytes, progress[0], non_idle ? progress[0] : corrupt ? 1 : 0);
+    check_dop_audit_errors(output, corrupt ? 4 : 0, 0, 0, 0);
+    sim.hold_output_completion = false;
+    output.finish();
+    check_layout_completion(output, frames, frame_bytes, 1);
+    check_dop_stats(output, frame_bytes, frames, non_idle ? frames : corrupt ? 1 : 0);
+    check_dop_audit_errors(output, corrupt ? 5 : 0, corrupt ? 1 : 0, corrupt && subslot == 4 ? 1 : 0, corrupt ? 1 : 0);
+}
+
+void dop_audit_ignores_rejected_submit() {
+    sim = {};
+    sim.fail_after = 1;
+    sim.error = EPIPE;
+    Transport output(endpoint(false, false), 176400);
+    output.open(5);
+    output.enable_dop();
+    output.enable_payload_audit();
+    const auto input = dop_idle_source(1602, 4);
+    bool rejected = false;
+    try { output.write(input.data(), input.size()); }
+    catch (const std::runtime_error&) { rejected = true; }
+    require(rejected && sim.accepted == 1 && sim.rejects == 1,
+            "replay did not reject the second DoP URB");
+    check_dop_stats(output, 8, sim.first_group_bytes / 8, 0);
+    check_dop_audit_errors(output, 0, 0, 0, 0);
 }
 
 void dop_rejects_bad_payload() {
@@ -1277,6 +1540,10 @@ void resume_preroll(bool seek) {
 }
 
 int main() {
+    test_case("clock_probe_claims_control_without_touching_stream", [] { probe_clock_without_streaming(ClockProbe::success); });
+    test_case("clock_probe_restores_kernel_detached_stream", [] { probe_clock_without_streaming(ClockProbe::coupled_driver); });
+    test_case("clock_probe_range_failure_releases_control", [] { probe_clock_without_streaming(ClockProbe::range_error); });
+    test_case("clock_probe_claim_failure_preserves_drivers", [] { probe_clock_without_streaming(ClockProbe::claim_error); });
     test_case("one_active_second_reject", [] { partial_accept(1); });
     test_case("two_active_third_reject_feedback", [] { partial_accept(2); });
     test_case("bounded_new_queue_during_old_urbs", [] { partial_accept(2, true); });
@@ -1331,6 +1598,12 @@ int main() {
         const auto padded = "dop_" + std::to_string(rate) + "hz_24in32";
         test_case(padded.c_str(), [=] { dop_carrier(rate, 3, 4); });
     }
+    test_case("dop_audit_submitted_3byte_with_tail", [] { dop_payload_audit(3, 3); });
+    test_case("dop_audit_submitted_4byte_with_tail", [] { dop_payload_audit(4, 4); });
+    test_case("dop_audit_submitted_24in32_with_tail", [] { dop_payload_audit(3, 4); });
+    test_case("dop_audit_non_idle_media_has_no_tail_errors", [] { dop_payload_audit(3, 4, DopAuditCase::NonIdle); });
+    test_case("dop_audit_detects_swapped_markers_and_bad_tail", [] { dop_payload_audit(3, 4, DopAuditCase::Corrupt); });
+    test_case("dop_audit_ignores_rejected_submit", dop_audit_ignores_rejected_submit);
     test_case("dop_rejects_bad_markers_padding_and_lengths", dop_rejects_bad_payload);
     test_case("dop_rejects_wrong_channel_count_and_carrier", dop_rejects_wrong_endpoint);
     test_case("dop_rejects_insufficient_high_rate_endpoint_capacity", dop_rejects_small_endpoint);

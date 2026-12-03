@@ -168,6 +168,10 @@ public final class DeviceChecks extends Instrumentation {
                 outcome.putString("stream","\n"+DacBankChecks.run(this)+"\n");
                 finish(Activity.RESULT_OK,outcome);return;
             }
+            if (arguments != null && arguments.containsKey("dop_playback")) {
+                outcome.putString("stream", "\nPASS: " + DopPlaybackChecks.run(this, arguments) + "\n");
+                finish(Activity.RESULT_OK, outcome); return;
+            }
             if (arguments != null && arguments.containsKey("batch_audio_export")) {
                 outcome.putString("stream","\n"+BatchAudioExportChecks.run(getTargetContext())+"\n");
                 finish(Activity.RESULT_OK,outcome);return;

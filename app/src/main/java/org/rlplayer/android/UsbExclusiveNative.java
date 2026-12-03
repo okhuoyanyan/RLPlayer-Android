@@ -5,6 +5,7 @@ import java.io.IOException;
 final class UsbExclusiveNative {
     static { System.loadLibrary("rlplayer_dsp"); }
     static native int speed(int fd) throws IOException;
+    static native long claimClockControl(int fd, int control, int stream) throws IOException;
     static native long open(int fd, int[] descriptor, int rate) throws IOException;
     static native void write(long handle, byte[] bytes, int offset, int length) throws IOException;
     static native void finish(long handle) throws IOException;

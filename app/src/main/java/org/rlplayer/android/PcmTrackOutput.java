@@ -192,8 +192,11 @@ final class PcmTrackOutput implements AutoCloseable {
     boolean fadeOutWritten() { return fadeOutWritten; }
     String usbRoute() {
         if (usb == null || usbRate == 0 || (nativeDsdSourceRate() > 0 && usbDsdRate == 0)) return "";
-        return usb.label() + (usbDsdRate == 0 ? "" : usb.dop?" · DoP":" · 原生 DSD");
+        return usb.label() + (usbDsdRate == 0 ? "" : " · " + usbDsdFormat());
     }
+
+    private String usbDsdFormat() { return usb.dop ? "DoP" : UiStrings.t("原生 DSD"); }
+
     boolean rawDsdOutput() { return nativeDsdSource != null || growing != null && growing.rawDsdWire; }
 
     int nativeDsdSourceRate() {
@@ -250,11 +253,14 @@ final class PcmTrackOutput implements AutoCloseable {
         if (nativeDsdSource != null) {
             try (UsbDsfSource dsd = nativeDsdSource) {
                 if (closed) return;
-                listener.ready(1000 * dsd.samples / dsd.dsdRate, usb.label() + " · 原生 DSD");
+                listener.ready(1000 * dsd.samples / dsd.dsdRate, usb.label() + " · " + usbDsdFormat());
                 pumpUsb(null, new Wave(2, dsd.dsdRate / 32, 32, 8, 0, dsd.frames), dsd);
             } catch (Exception failure) {
-                if (!closed) listener.failed(UiStrings.f("USB 原生 DSD 已停止 · %1$s",
-                        UiStrings.nativeError(failure.getMessage())));
+                if (!closed) {
+                    String reason = UiStrings.nativeError(failure.getMessage());
+                    listener.failed(usb.dop ? UiStrings.f("USB 独占已停止 · %1$s", "DoP · " + reason)
+                            : UiStrings.f("USB 原生 DSD 已停止 · %1$s", reason));
+                }
             }
             return;
         }
@@ -268,7 +274,9 @@ final class PcmTrackOutput implements AutoCloseable {
             if (closed) return;
             checkProducer();
             if (usb != null) {
-                listener.ready(growing.fullDurationMs(), growing.rawDsdWire ? "USB 独占 · 原生 DSD" : "USB 独占 PCM");
+                String format = growing.rawDsdWire
+                        ? UiStrings.f("USB 独占 · %1$s", usbDsdFormat()) : "USB 独占 PCM";
+                listener.ready(growing.fullDurationMs(), format);
                 boolean prioritize = growing.rawDsdWire && growing.inputBits == 1 && growing.dsdMultiple == 1024;
                 try (AudioWorkerPriority priority = new AudioWorkerPriority(prioritize)) {
                     pumpUsb(stream, wave, null);

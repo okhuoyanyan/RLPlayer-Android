@@ -746,7 +746,7 @@ public final class PlaybackService extends Service {
     void changeUsbVolumeMode(UsbDevice dev, String mode, Integer hardwareValue,
                              java.util.function.Consumer<String> done) {
         if (pcm != null && pcm.rawDsdOutput()) {
-            done.accept("当前为原生 DSD。请使用 DAC 实体音量。");
+            done.accept(pcm.isDopOutput() ? UiStrings.t("当前为 DoP。请使用 DAC 实体音量。") : "当前为原生 DSD。请使用 DAC 实体音量。");
             return;
         }
         if (dev == null || !dev.equals(usbExclusiveDevice()) || diagnosticQueue || usbVolumeBusy) {
@@ -1456,7 +1456,7 @@ public final class PlaybackService extends Service {
                         && (track.sourceName.toLowerCase(Locale.ROOT).endsWith(".dsf")
                             || "audio/dsf".equalsIgnoreCase(track.mimeType))) {
                     android.os.ParcelFileDescriptor fd = getContentResolver().openFileDescriptor(source, "r");
-                    if (fd == null) throw new IOException(UiStrings.t("无法打开原生 DSD 音源"));
+                    if (fd == null) throw new IOException(UiStrings.t("无法打开 DSF 音源"));
                     UsbDsfSource dsd = new UsbDsfSource(new android.os.ParcelFileDescriptor.AutoCloseInputStream(fd));
                     if (!usb.dsdRate(dsd.dsdRate)) {
                         dsd.close();
@@ -1504,7 +1504,8 @@ public final class PlaybackService extends Service {
                 }
                 boolean rawPcmDsd = options.dsd > 0 && rawRequested && usb != null;
                 if (rawPcmDsd && !usb.supportsNativeDsd())
-                    throw new IOException(UiStrings.t("当前 USB DAC 不支持原生 DSD 传输"));
+                    throw new IOException(usb.dop ? UiStrings.t("当前 USB 连接未启用音源所需的 DoP 载波")
+                            : UiStrings.t("当前 USB DAC 不支持原生 DSD 传输"));
                 if (rawPcmDsd && nativePcm) {
                     if (track.sourceDsdLevel > 0 || AudioMetadata.dsdName(track.sourceName, track.mimeType)) {
                         decoded = File.createTempFile("play-dsd-source-", ".wav", renderDir);
@@ -1637,7 +1638,8 @@ public final class PlaybackService extends Service {
                 main.post(() -> {
                     if (valid(currentTicket)) {
                         sinkEncoding = format;
-                        prepared(length,usb.dop?"双声道 DSF · USB DoP · DAC 实体音量":"双声道 DSF · 原生 USB DSD · DAC 实体音量");
+                        prepared(length, usb.dop ? UiStrings.t("双声道 DSF · USB DoP · DAC 实体音量")
+                                : "双声道 DSF · 原生 USB DSD · DAC 实体音量");
                     }
                 });
             }
@@ -1648,6 +1650,7 @@ public final class PlaybackService extends Service {
                 main.post(() -> { if (valid(currentTicket)) fail(problem); });
             }
         }, usb);
+        if (usb.dop && diagnosticUsbPayload) pcm.enableUsbPayloadAudit();
         pcm.start();
         publish();
     }
@@ -1826,9 +1829,10 @@ public final class PlaybackService extends Service {
         publish();
     }
 
-    private static String rawDsdEvidence(GrowingPcm plan, String processingSource) {
+    private String rawDsdEvidence(GrowingPcm plan, String processingSource) {
         String source = plan.inputBits == 1 ? "DSD64 重调制" : "PCM 转 DSD";
-        return (processingSource.isEmpty() ? "" : processingSource + " · ") + source + " · 原生 USB DSD · DAC 实体音量";
+        String output = usbDop != null ? UiStrings.t("USB DoP · DAC 实体音量") : "原生 USB DSD · DAC 实体音量";
+        return (processingSource.isEmpty() ? "" : processingSource + " · ") + source + " · " + output;
     }
 
     private void finishPcm(long currentTicket, LocalAudio.Rendered rendered, String platformSource, String selectedPreset) {
@@ -1864,7 +1868,7 @@ public final class PlaybackService extends Service {
         publish();
     }
 
-    private static String dsdPreparationMessage(GrowingPcm plan) {
+    private String dsdPreparationMessage(GrowingPcm plan) {
         long seconds = plan.frames / plan.wave.rate;
         long total = (plan.wave.frames + plan.wave.rate - 1) / plan.wave.rate;
         double speed = plan.observedRealtimeX();
@@ -1875,9 +1879,10 @@ public final class PlaybackService extends Service {
                         + MainActivity.time(1000 * plan.renderedUntilFrame() / plan.wave.rate) + " · 可取消";
             }
             if ("short_raw_pcm_prebuffer".equals(plan.preparationReason()))
-                return "正在预生成原生 USB DSD" + plan.dsdMultiple + " · " + progress
+                return (usbDop != null ? UiStrings.t("正在预生成 USB DoP · DSD") : "正在预生成原生 USB DSD") + plan.dsdMultiple + " · " + progress
                         + " · 完成后连续播放 · 可取消";
-            String destination = plan.rawDsdWire ? "分块生成原生 USB DSD " : "分块计算监听 PCM ";
+            String destination = !plan.rawDsdWire ? "分块计算监听 PCM "
+                    : usbDop != null ? UiStrings.t("分块生成 USB DoP") + " " : "分块生成原生 USB DSD ";
             String source = plan.inputBits == 1 ? "DSD64" : "PCM";
             String throughput = speed > 0 ? String.format(Locale.ROOT, " · %.2f× 实时", speed) : "";
             return source + " → DSD" + plan.dsdMultiple + " · " + destination + progress + throughput
@@ -2354,7 +2359,10 @@ public final class PlaybackService extends Service {
             return;
         }
         rememberCompletedOutput();
-        if (stream != null && (stream.streamingDsd || diagnosticUsbPayload || diagnosticCaptureCompletion)) lastStreamFacts = state().processingFacts;
+        if ((stream != null && stream.streamingDsd)
+                || ((diagnosticUsbPayload || diagnosticCaptureCompletion) && (stream != null || pcm != null))) {
+            lastStreamFacts = state().processingFacts;
+        }
         discardEqPreview();
         rememberPlayed();
         advance(1, true);

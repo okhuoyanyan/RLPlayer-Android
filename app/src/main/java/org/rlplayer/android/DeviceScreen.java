@@ -518,11 +518,11 @@ final class DeviceScreen {
                 && usbManager.hasPermission(attached);
     }
 
-    private List<UsbExclusive.Format> availableFormats(PlaybackService service, UsbDevice dev) throws IOException {
+    private List<UsbExclusive.Format> availableFormats(PlaybackService service, UsbDevice dev, boolean forDop) throws IOException {
         if (service != null && service.usbSessionActive() || !UsbPlaybackTarget.LANE.tryLock())
             return UsbExclusive.lastFormats(dev);
         try {
-            return UsbExclusive.formats(usbManager, dev);
+            return forDop ? UsbExclusive.dopFormats(usbManager, dev) : UsbExclusive.formats(usbManager, dev);
         } finally {
             UsbPlaybackTarget.LANE.unlock();
         }
@@ -550,9 +550,9 @@ final class DeviceScreen {
         reader.execute(() -> {
             try {
                 boolean active = service.usbSessionActive();
-                List<UsbExclusive.Format> formats = availableFormats(service, dev);
+                List<UsbExclusive.Format> formats = availableFormats(service, dev, true);
                 Set<Integer> carriers = DopWire.carriers(formats);
-                String reason = active && formats.isEmpty()
+                String reason = active && carriers.isEmpty()
                         ? UiStrings.t("本次传输没有缓存的载波档位，请停止播放后重试。")
                         : UiStrings.t("当前连接没有可用的 DoP 载波档位。");
                 main.post(() -> showDopResult(sheet, service, dev, carriers, reason));
@@ -773,7 +773,7 @@ final class DeviceScreen {
             reader.execute(() -> {
                 String summary;
                 try {
-                    List<UsbExclusive.Format> formats = availableFormats(service, dev);
+                    List<UsbExclusive.Format> formats = availableFormats(service, dev, false);
                     java.util.SortedMap<Integer, TreeSet<Integer>> reported = new java.util.TreeMap<>(), candidates = new java.util.TreeMap<>();
                     boolean limited = false;
                     for (UsbExclusive.Format f : formats) {

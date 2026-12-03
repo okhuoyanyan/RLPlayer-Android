@@ -2504,7 +2504,17 @@ public final class MainActivity extends Activity {
         StringBuilder result = new StringBuilder(state.track.title);
         PlaybackService.ProcessingFacts facts = state.processingFacts;
         if (facts.usbNativeDsdActive) {
-            result.append(UiStrings.t("\n引擎 · ")).append(facts.usbNativeDsdRate == facts.sourceRate ? UiStrings.t("原生 DSD 直送") : UiStrings.t("原生 DSD 重调制"));
+            boolean direct = facts.usbNativeDsdRate == facts.sourceRate;
+            String engine;
+            if (facts.usbDop) {
+                engine = facts.sourceBits > 1 ? UiStrings.t("PCM 转 DSD · DoP")
+                        : UiStrings.f("%1$s · DoP", direct ? UiStrings.t("DSD 原速直送") : UiStrings.t("DSD 重调制"));
+            } else if (facts.sourceBits > 1) {
+                engine = UiStrings.t("PCM 转原生 DSD");
+            } else {
+                engine = direct ? UiStrings.t("原生 DSD 直送") : UiStrings.t("原生 DSD 重调制");
+            }
+            result.append(UiStrings.t("\n引擎 · ")).append(engine);
         } else if (state.dsdMultiple > 0) {
             result.append(UiStrings.t("\n引擎 · DSD")).append(state.dsdMultiple);
             if (state.targetRate > 0) result.append(" · ").append(dsdRate(state.targetRate));
@@ -2512,8 +2522,12 @@ public final class MainActivity extends Activity {
         if (state.processingFacts.usbExclusive) {
             PlaybackService.ProcessingFacts usb = state.processingFacts;
             if (usb.usbCompletedFrames == 0) result.append(UiStrings.t("\nUSB 独占 · 等待 DAC 接收"));
-            else if (usb.usbNativeDsdActive) result.append(UiStrings.t("\nUSB 已送出 · 原生 DSD ")).append(dsdRate(usb.usbNativeDsdRate));
-            else {
+            else if (usb.usbDop) {
+                result.append('\n').append(UiStrings.t("USB 实际送出")).append(" · ")
+                        .append(UiStrings.f("DoP · %1$s · %2$s 载波", dsdRate(usb.usbNativeDsdRate), rate(usb.usbRate)));
+            } else if (usb.usbNativeDsdActive) {
+                result.append(UiStrings.t("\nUSB 已送出 · 原生 DSD ")).append(dsdRate(usb.usbNativeDsdRate));
+            } else {
                 result.append(UiStrings.t("\nUSB 已送出 · PCM ")).append(rate(usb.usbRate)).append(" · ").append(usb.usbBits).append(UiStrings.t(" 位"));
                 if (state.dsdMultiple > 0) result.append(UiStrings.t(" · DSD 转 PCM 监听"));
                 else if (usb.usbPcmDigitalUnity) result.append(UiStrings.t(" · 原电平"));

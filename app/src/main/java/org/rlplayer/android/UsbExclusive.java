@@ -101,11 +101,19 @@ public final class UsbExclusive {
     }
 
     public static List<Format> formats(UsbManager manager, UsbDevice device) throws IOException {
+        return reportedFormats(manager, device, false);
+    }
+
+    static List<Format> dopFormats(UsbManager manager, UsbDevice device) throws IOException {
+        return reportedFormats(manager, device, true);
+    }
+
+    private static List<Format> reportedFormats(UsbManager manager, UsbDevice device, boolean claimForDop) throws IOException {
         UsbDeviceConnection connection = connect(manager, device);
         try {
             byte[] descriptor = connection.getRawDescriptors();
             List<Format> supported = Collections.unmodifiableList(formats(connection, 0, ziSan(device), descriptor,
-                    ZiSanPcmPolicy.matches(device.getVendorId(), device.getProductId(), descriptor)));
+                    ZiSanPcmPolicy.matches(device.getVendorId(), device.getProductId(), descriptor), claimForDop));
             synchronized (UsbExclusive.class) { lastDevice = device; lastFormats = supported; }
             return supported;
         } finally { connection.close(); }
@@ -124,7 +132,7 @@ public final class UsbExclusive {
     }
 
     private static List<Format> formats(UsbDeviceConnection connection, int rawFeedback, boolean ziSan,
-                                         byte[] descriptors, boolean knownZiSanFirmware) throws IOException {
+                                         byte[] descriptors, boolean knownZiSanFirmware, boolean claimForDop) throws IOException {
         if (descriptors == null) throw new IOException(UiStrings.t("无法读取 USB 配置描述符"));
         byte[] config = new byte[1];
         int configuration = connection.controlTransfer(0x80, 8, 0, 0, config, 1, 250) == 1 ? config[0] & 255 : 0;
@@ -138,7 +146,22 @@ public final class UsbExclusive {
             if (configuration != 0 && candidate.configuration != configuration) continue;
             int packetsPerSecond = microframes >> (candidate.interval - 1);
             int key = candidate.configuration << 16 | candidate.control << 8 | candidate.clock;
-            byte[] range = ranges.computeIfAbsent(key, unused -> rateRange(connection, candidate));
+            byte[] range = ranges.get(key);
+            if (range == null) {
+                range = rateRange(connection, candidate);
+                if (range.length == 0 && claimForDop) {
+                    // Android's audio driver can own the clock interface. Read GET_RANGE
+                    // on the same USB file while claimed, without setting an alt or clock.
+                    long probe = UsbExclusiveNative.claimClockControl(connection.getFileDescriptor(),
+                            candidate.control, candidate.stream);
+                    try {
+                        range = rateRange(connection, candidate);
+                    } finally {
+                        UsbExclusiveNative.close(probe);
+                    }
+                }
+                ranges.put(key, range);
+            }
             for (int rate : RATES) {
                 if (rate > 1536000 && (rawFeedback != 0 || range.length == 0)) continue;
                 long neededFrames = (rate + packetsPerSecond - 1L) / packetsPerSecond;
@@ -293,7 +316,7 @@ public final class UsbExclusive {
             boolean wide = compatibility && zisanPcm16In32(ziSanV19b, rate, channels, bits);
             int selectedBits = wide ? 32 : bits;
             boolean knownFirmware = ziSanV19b && ZiSanPcmPolicy.matches(device.getVendorId(), device.getProductId(), descriptor);
-            for (Format choice : formats(connection, rawFeedback, ziSanV19b, descriptor, knownFirmware)) {
+            for (Format choice : formats(connection, rawFeedback, ziSanV19b, descriptor, knownFirmware, dop)) {
                 if (choice.rate != rate || choice.channels != channels
                         || (dop ? !choice.dopCarrier() : choice.bits != selectedBits)
                         || wide && (choice.alternate.alternative != 1 || choice.alternate.subslot != 4)) continue;
