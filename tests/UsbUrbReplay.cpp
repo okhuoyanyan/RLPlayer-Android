@@ -149,6 +149,7 @@ struct UsbSimulation {
     unsigned packet_budget = 0;
     bool pressure = false;
     bool high_feedback = false;
+    int invalid_after = -1;
     bool hold_output_completion = false;
     bool hold_recovery = false;
     bool stall_on_poll = false;
@@ -214,6 +215,7 @@ int replay_poll(ReplayPollFd*, int, int timeout_ms) {
 
 int control(usbdevfs_ctrltransfer& transfer) {
     auto* data = static_cast<uint8_t*>(transfer.data);
+    if (!data || transfer.size == 0) return -1;
     if (transfer.request == 8) {
         data[0] = 1;
         return 1;
@@ -222,13 +224,21 @@ int control(usbdevfs_ctrltransfer& transfer) {
         data[0] = static_cast<uint8_t>(sim.alternate);
         return 1;
     }
+    if (transfer.type == 0xa1 && transfer.request == 1 && transfer.value == 0x200) {
+        if (transfer.size != 1) return -1;
+        data[0] = 1; // UAC2 clock validity is a single byte, not a frequency.
+        return 1;
+    }
+    if (transfer.value != 0x100) return -1;
     if (transfer.request == 2) {
+        if (transfer.type != 0xa1 || transfer.size < 14) return -1;
         write_le(data, 2, 1);
         write_le(data + 2, 4, 44100);
         write_le(data + 6, 4, 1536000);
         write_le(data + 10, 4, 1);
         return 14;
     }
+    if (transfer.request != 1 || transfer.size != 4) return -1;
     if (transfer.type == 0xa1)
         write_le(data, 4, sim.clock);
     else
@@ -265,7 +275,8 @@ int submit(usbdevfs_urb* request) {
         for (int packet = 0; packet < request->number_of_packets; ++packet)
             sim.packet_lengths.push_back(request->iso_frame_desc[packet].length);
     } else {
-        const auto feedback = sim.high_feedback ? 11565056 : std::llround(sim.clock * 65536.0 / 8000);
+        auto feedback = sim.high_feedback ? 11565056 : std::llround(sim.clock * 65536.0 / 8000);
+        if (sim.invalid_after >= 0 && sim.invalid_after-- == 0) feedback = 0;
         write_le(static_cast<uint8_t*>(request->buffer), 4, static_cast<uint32_t>(feedback));
     }
     sim.submitted.push_back(request);
@@ -442,15 +453,20 @@ void test_case(const char* name, Function function) {
     }
 }
 
-std::vector<unsigned> normal(bool raw, int rate, int max_group = 32) {
+std::vector<unsigned> normal(bool raw, int rate, int max_group = 32, int invalid_after = -1) {
     sim = {};
+    sim.invalid_after = invalid_after;
     sim.max_group = max_group;
-    Transport output(endpoint(raw), rate);
+    auto device = endpoint(raw);
+    if (invalid_after >= 0) device.clockValidity = 1;
+    Transport output(device, rate);
     output.open(5);
     for (size_t offset = 0; offset < payload.size(); offset += 7632)
         output.write(payload.data() + offset, std::min<size_t>(7632, payload.size() - offset));
     output.finish();
     check_wire(output, raw ? 0x69 : 0);
+    require(stat_is(output, "invalidFeedbackPackets", invalid_after >= 0 ? 1 : 0),
+            "unexpected invalid feedback count");
     const int actual_group = std::min(max_group, 16);
     require(stat_is(output, "outputMemoryPacketLimit", 0) &&
             stat_is(output, "outputPacketsPerUrb", actual_group), "normal output pool changed");
@@ -1114,6 +1130,10 @@ int main() {
     test_case("pcm_smaller_groups_preserve_phase", [&] {
         require(normal(false, 1536000, 4) == pcm, "pre-accept disaggregation changed PCM phase");
     });
+    test_case("dsd1024_first_invalid_feedback", [] { normal(true, 1411200, 32, 0); });
+    test_case("pcm1536_first_invalid_feedback", [] { normal(false, 1536000, 32, 0); });
+    test_case("dsd1024_later_invalid_feedback", [] { normal(true, 1411200, 32, 3); });
+    test_case("pcm1536_later_invalid_feedback", [] { normal(false, 1536000, 32, 3); });
     test_case("pcm_survives_24_5ms_service_pause", [] { pcm_delayed_reap(false); });
     test_case("pcm_smaller_usbfs_budget", [] { pcm_delayed_reap(true); });
     test_case("dsd_recovers_total_budget_after_transient_enomem", recover_after_single_rejection);
