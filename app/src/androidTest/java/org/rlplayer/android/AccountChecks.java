@@ -20,19 +20,66 @@ final class AccountChecks {
         Context context=test.getTargetContext();
         require(context.getPackageName().endsWith(".qa"),"Tests require an isolated QA build");
         baidu(context);
+        if("grant".equals(port)){
+            grants(test);
+            return "PASS masked multiline field, four offline grant configurations and Baidu mock login, renewal and cache";
+        }
         if(port==null||port.equals("baidu"))return "BAIDU_MOCK pass";
         MainActivity activity=(MainActivity)test.startActivitySync(new Intent(context,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         try{
             await(()->activity.outputService()!=null&&!activity.library().scanState().running,"service");
             if(port.startsWith("live-"))return realServer(test,activity,port);
+            if(port.startsWith("prepare-offline-")) {
+                require(NetworkMusicSource.list(activity).isEmpty()&&!activity.library().hasTracks(),
+                        "offline test needs an empty QA library");
+                openList(test,activity,port.substring(16),true);
+                return "QA_ACCOUNTS_PASS OpenList indexed, played online and cached. pid="+android.os.Process.myPid();
+            }
+            if(port.startsWith("verify-offline-")) {
+                offlineRestart(test,activity,Integer.parseInt(port.substring(15)));
+                return "QA_ACCOUNTS_PASS source unreachable, cache-only off, play/seek after restart, logout. pid="+android.os.Process.myPid();
+            }
             if(port.startsWith("openlist-")) {
-                openList(test,activity,port.substring(9));
+                openList(test,activity,port.substring(9),false);
                 return "QA_ACCOUNTS_PASS OpenList native drivers enumerated, fixture login/rotation, Unicode directory, online play/seek, offline play/seek and logout";
             }
             server(test,activity,NetworkMusicSource.EMBY,port);
             server(test,activity,NetworkMusicSource.SUBSONIC,port);
         }finally{test.runOnMainSync(activity::finish);}
         return "QA_ACCOUNTS_PASS baiduMock login/renew/seek/cache/invalid-origin; Emby and Subsonic HTTP fixtures login/error/pages/twins/cover/seek/online play/cache integrity/offline play/removal";
+    }
+    private static void grants(Instrumentation test) throws Exception {
+        String input="115 网盘\n访问令牌：fixture-alpha\n刷新令牌：fixture-delta";
+        test.runOnMainSync(()->{
+            var field=new android.widget.EditText(test.getTargetContext());
+            OpenListLogin.grantInput(field);
+            field.setText(input);
+            require(input.contentEquals(field.getText())&&!field.isSaveEnabled()&&!field.isSaveFromParentEnabled()
+                    &&field.getImportantForAutofill()==android.view.View.IMPORTANT_FOR_AUTOFILL_NO
+                    &&field.getTransformationMethod() instanceof android.text.method.PasswordTransformationMethod,
+                    "password field must retain line breaks and disable state capture");
+        });
+        int count=0;
+        for(var v:OpenListTransport.vendors)if(v.grant()){
+            String text=v.id().equals("115")?input:"https://api.oplist.org/#"
+                    +java.util.Base64.getUrlEncoder().encodeToString(new JSONObject().put("driver",v.id())
+                            .put("refresh_token","fixture-delta").put("access_token","fixture-alpha")
+                            .toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            var form=new JSONObject().put("refresh_token",text);
+            var c=OpenListTransport.account(v,0,"QA","",form);
+            var a=new JSONObject(c.password()).getJSONObject("addition");
+            require("fixture-delta".equals(a.optString("refresh_token")),"missing refresh");
+            require(v.id().equals("115")?"fixture-alpha".equals(a.optString("access_token")):!a.has("access_token"),
+                    "unexpected access credential");
+            require(a.optString("auth_source").equals("openlist")&&text.equals(form.get("refresh_token")),"input changed");
+            form.put("refresh_token","122.fixture");
+            try{OpenListTransport.account(v,0,"QA","",form);throw new AssertionError("mixed provider");}
+            catch(IOException expected){}
+            count++;
+        }
+        require(count==4,"additional providers");
+        try{OpenListGrant.parse("baidu","{\"refresh_token\":\"fixture-one\",\"refresh_token\":\"fixture-two\"}","");
+            throw new AssertionError("duplicate property");}catch(IOException expected){}
     }
     private static String realServer(Instrumentation test,MainActivity host,String spec)throws Exception{
         String[] args=spec.split("-");
@@ -97,19 +144,48 @@ final class AccountChecks {
         return "LIVE_SERVER_PASS "+protocol+" wrong login, pages, cover, duplicate title, interrupted range, playback/seek, offline, logout";
     }
 
-    private static void openList(Instrumentation test,MainActivity host,String port)throws Exception{
+    private static void offlineRestart(Instrumentation test, MainActivity host, int port) throws Exception {
+        var sources=NetworkMusicSource.list(host);
+        require(sources.size()==1,"expected one temporary source");
+        var root=sources.get(0);
+        var account=root.connection();
+        require(OpenListTransport.CLOUD.equals(account.protocol())&&account.domain().endsWith(" · RLP-offline-test")
+                && "127.0.0.1".equals(account.endpoint().getHost())&&port==account.endpoint().getPort(),
+                "wrong offline fixture");
+        var lib=host.library();
+        Uri cached=null;
+        try{
+            try(var socket=new java.net.Socket()){
+                socket.connect(new java.net.InetSocketAddress("127.0.0.1",port),1000);
+                throw new AssertionError("test server still reachable");
+            }catch(java.net.ConnectException refused){}
+            require(!OfflineMusic.cacheOnly(host,root.id()),"cache-only must be off");
+            require(lib.tracks().size()==1,"lost track after restart");
+            var song=lib.tracks().get(0);
+            require(NetworkMusicSource.location(song.uri).id().equals(root.id()),"wrong cached track");
+            cached=song.uri;
+            require(OfflineMusic.saved(host,cached).length()==44+44100*6*4,"missing cached WAV");
+            play(test,host,song);
+        }finally{
+            test.runOnMainSync(()->{host.outputService().clearQueue();lib.removeNetworkDirectory(root.id(),ok->{});});
+            await(()->!NetworkMusicSource.exists(host,root.id())&&!lib.hasTracks(),"offline logout");
+        }
+        require(OfflineMusic.saved(host,cached)==null,"cache still present after logout");
+    }
+    private static void openList(Instrumentation test,MainActivity host,String port,boolean restart)throws Exception{
         require(OpenListBridge.available,"missing native bridge");
         String names=OpenListTransport.result(OpenListBridge.names()).getJSONArray("drivers").toString();
         for(var v:OpenListTransport.vendors)if(!v.driver().isEmpty())require(names.contains(v.driver()),"driver "+v.id());
         var vendor=OpenListTransport.vendor("aliyun");
         var form=new JSONObject().put("url","http://127.0.0.1:"+Integer.parseInt(port))
                 .put("username","test").put("password","fixture");
-        var con=OpenListTransport.account(vendor,2,"QA","/音乐",form);
+        var con=OpenListTransport.account(vendor,2,restart?"RLP-offline-test":"QA","/音乐",form);
         try(var t=con.connect(host)){
             require(t.list(Collections.emptyList()).get(0).name().equals("云端🎧.wav"),"Unicode");
         }
         var root=NetworkMusicSource.remember(host,con,Collections.emptyList());
         var lib=host.library();
+        boolean prepared=false;
         try{
             var data=new JSONObject(root.connection().password()).getJSONObject("addition");
             require(!data.has("password") && "synthetic".equals(data.optString("token")),"discard original login");
@@ -121,11 +197,14 @@ final class AccountChecks {
             play(test,host,song);
             OfflineMusic.fetch(host,song.uri,(n,l)->{});
             require(OfflineMusic.saved(host,song.uri).length()==44+44100*6*4,"length");
+            if(restart){prepared=true;return;}
             OfflineMusic.setCacheOnly(host,root.id(),true);
             play(test,host,song);
         }finally{
-            test.runOnMainSync(()->{host.outputService().clearQueue();lib.removeNetworkDirectory(root.id(),ok->{});});
-            await(()->!NetworkMusicSource.exists(host,root.id())&&!lib.hasTracks(),"logout");
+            if(!prepared){
+                test.runOnMainSync(()->{host.outputService().clearQueue();lib.removeNetworkDirectory(root.id(),ok->{});});
+                await(()->!NetworkMusicSource.exists(host,root.id())&&!lib.hasTracks(),"logout");
+            }
         }
     }
     private static void server(Instrumentation test, MainActivity host,String protocol,String port)throws Exception{
@@ -213,7 +292,10 @@ final class AccountChecks {
             }
             return response.body(ResponseBody.create(reply,MediaType.get("application/json"))).build();
         }).build();
-        var con=BaiduMusicTransport.authorize(ctx,mock,"fixture-refresh");
+        try{BaiduMusicTransport.authorize(ctx,mock,"115 网盘\n刷新令牌：fixture-refresh");
+            throw new AssertionError("wrong provider sent");}catch(IOException expected){}
+        require(refresh.get()==0,"wrong provider contacted renewal");
+        var con=BaiduMusicTransport.authorize(ctx,mock,"百度网盘\n刷新令牌：fixture-refresh");
         var source=NetworkMusicSource.remember(ctx,con,Collections.emptyList());
         Uri uri=DocumentsContract.buildDocumentUriUsingTree(NetworkMusicSource.tree(ctx,source.id()),
                 NetworkMusicSource.documentId(source.id(),Collections.singletonList("测试.flac")));

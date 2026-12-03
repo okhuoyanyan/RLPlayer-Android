@@ -31,14 +31,21 @@ final class OpenListTransport implements NetworkMusicTransport {
         throw fail("未知网盘");
     }
     static String fields(Vendor v,int mode){
-        return mode==0?(v.id.equals("115")?"refresh_token access_token":"refresh_token"):
+        return mode==0?(v.id.equals("115")?"refresh_token ?access_token":"refresh_token"):
                 mode==1?v.fields:"url ?username ?password ?otp_code ?meta_password";
     }
     static Connection account(Vendor v,int mode,String name,String root,JSONObject form)throws IOException {
         if(mode<0 || mode>2 || mode==0 && !v.grant || mode==1 && v.driver.isEmpty())
             throw fail("当前网盘不支持该授权方式");
         JSONObject addition=new JSONObject();
-        for(String raw:fields(v,mode).split(" ")){
+        if(mode==0){
+            OpenListGrant grant;
+            try{grant=OpenListGrant.parse(v.id(),form.optString("refresh_token",""),form.optString("access_token",""));}
+            catch(IOException invalid){throw fail(invalid.getMessage());}
+            add(addition,"refresh_token",grant.refresh());
+            if("115".equals(v.id()))add(addition,"access_token",grant.access());
+            add(addition,"auth_source","openlist");
+        }else for(String raw:fields(v,mode).split(" ")){
             String key=raw.replace("?","");
             String x=form.optString(key,"");
             if(x.trim().isEmpty()){
@@ -48,7 +55,6 @@ final class OpenListTransport implements NetworkMusicTransport {
             add(addition,key,x);
         }
         if(mode==2)add(addition,"vendor",v.id);
-        if(mode==0)add(addition,"auth_source","openlist");
         JSONObject cfg=new JSONObject();
         add(cfg,"vendor",v.id);add(cfg,"driver",mode==2?INSTANCE:v.driver);
         add(cfg,"addition",addition);

@@ -14,7 +14,7 @@ android = Path(os.environ["ANDROID_HOME"]) / "platforms/android-35/android.jar"
 java = Path(os.environ["JAVA_HOME"]) / "bin"
 assert classes.is_dir() and android.is_file()
 tests = [
-    "LocalLyricsContract", "CueTimelineContract", "EqPresetTextChecks",
+    "OpenListGrantChecks", "LocalLyricsContract", "CueTimelineContract", "EqPresetTextChecks",
     "QueueTransitionContract", "RlNetFramesChecks", "SharedOutputClockContract",
     "DspHintSessionContract", "ProcessedDsdStartupPolicyContract",
     "HeadphoneCatalogContract", "DspHintGpuStartupContract", "ReceiverSoapChecks", "BatchFilesChecks",

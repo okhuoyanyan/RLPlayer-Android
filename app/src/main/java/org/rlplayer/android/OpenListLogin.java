@@ -3,12 +3,27 @@ package org.rlplayer.android;
 import android.content.Intent;
 import android.net.Uri;
 import android.text.InputType;
+import android.text.method.PasswordTransformationMethod;
+import android.view.View;
+import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.TextView;
 import java.util.LinkedHashMap;
 import org.json.JSONObject;
 
 final class OpenListLogin {
+    static void grantInput(EditText box){
+        box.setSingleLine(false);
+        box.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        box.setTransformationMethod(PasswordTransformationMethod.getInstance());
+        box.setHorizontallyScrolling(false);
+        box.setMaxLines(4);
+        box.setSaveEnabled(false);
+        box.setSaveFromParentEnabled(false);
+        box.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        box.setImeOptions(box.getImeOptions() | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+    }
     private final MainActivity host;
     private final NetworkMusicFolders folders;
     OpenListLogin(MainActivity host,NetworkMusicFolders folders){this.host=host;this.folders=folders;}
@@ -68,6 +83,9 @@ final class OpenListLogin {
             try{host.startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(BaiduMusicTransport.AUTHORIZE)));}
             catch(android.content.ActivityNotFoundException e){host.toast(UiStrings.t("请在浏览器打开 api.oplist.org"));}
         });
+        if(mode==0)host.hint(sheet.body,UiStrings.t("可粘贴整段授权结果、含结果的 OpenList 官方链接，或单独的刷新令牌。"));
+        if(mode==0&&"115".equals(v.id()))host.hint(sheet.body,
+                UiStrings.t("115 需要刷新令牌和访问令牌。完整结果已包含两项时，访问令牌可留空。也可以分开填写。"));
         EditText label=field(sheet,UiStrings.t("网盘名称（可选）"),false);
         EditText root=mode==2?field(sheet,UiStrings.t("挂载目录，例如 /音乐"),false):null;
         LinkedHashMap<String,EditText> inputs=new LinkedHashMap<>();
@@ -77,7 +95,7 @@ final class OpenListLogin {
                 case "client_id","ClientID","app_id" -> "应用 ID";
                 case "client_secret","ClientSecret","app_secret" -> "应用密钥";
                 case "access_token" -> "访问令牌";
-                case "refresh_token" -> "刷新令牌";
+                case "refresh_token" -> mode==0?"刷新令牌或授权结果":"刷新令牌";
                 case "url" -> "服务器地址";
                 case "username" -> "用户名";
                 case "password" -> "密码";
@@ -94,7 +112,9 @@ final class OpenListLogin {
                 default -> k;
             };
             boolean secret=k.toLowerCase(java.util.Locale.ROOT).matches(".*(secret|token|password|otp|key|device_id|msisdn).*");
-            inputs.put(k,field(sheet,UiStrings.t(name)+(raw.startsWith("?")?UiStrings.t("（可选）"):""),secret));
+            EditText box=field(sheet,UiStrings.t(name)+(raw.startsWith("?")?UiStrings.t("（可选）"):""),secret);
+            if(mode==0&&"refresh_token".equals(k))grantInput(box);
+            inputs.put(k,box);
         }
         host.hint(sheet.body,UiStrings.t("登录信息加密保存在手机上。退出此账号会移除本机登录信息和离线歌曲。"));
         TextView status=host.ui().label("",13,host.ui().muted,false);

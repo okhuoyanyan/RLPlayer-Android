@@ -103,19 +103,30 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("adb")
     parser.add_argument("--openlist",action="store_true")
+    parser.add_argument("--serial", help="ADB identifier of an isolated QA device or emulator")
+    parser.add_argument("--offline-restart",action="store_true",
+                        help="Run with an empty QA library. Disconnect the OpenList fixture before resuming.")
     args=parser.parse_args()
-    adb=[args.adb,"-d"]
+    adb=[args.adb]+(["-s",args.serial] if args.serial else ["-d"])
+
+    def check(mode):
+        cmd=adb+["shell","am","instrument","-w","-e","network_accounts",mode,
+                 "org.rlplayer.android.qa.test/org.rlplayer.android.DeviceChecks"]
+        p=subprocess.run(cmd,stdout=subprocess.PIPE,timeout=210,check=True)
+        print(p.stdout.decode("utf8",errors="replace"))
+        if b"PASS: QA_ACCOUNTS_PASS" not in p.stdout:raise SystemExit(1)
     with ThreadingHTTPServer(("127.0.0.1",0),Server) as server:
         port=str(server.server_port)
         rule="tcp:"+port
         subprocess.run(adb+["reverse","--no-rebind",rule,rule],check=True)
         threading.Thread(target=server.serve_forever,daemon=True).start()
         try:
-            cmd=adb+["shell","am","instrument","-w","-e","network_accounts",("openlist-" if args.openlist else "")+port,"org.rlplayer.android.qa.test/org.rlplayer.android.DeviceChecks"]
-            p=subprocess.run(cmd,stdout=subprocess.PIPE,timeout=210,check=True)
-            print(p.stdout.decode("utf8",errors="replace"))
-            if b"PASS: QA_ACCOUNTS_PASS" not in p.stdout:raise SystemExit(1)
+            prefix="prepare-offline-" if args.offline_restart else "openlist-" if args.openlist else ""
+            check(prefix+port)
         finally:
             server.shutdown()
             subprocess.run(adb+["reverse","--remove",rule],check=True)
+    if args.offline_restart:
+        subprocess.run(adb+["shell","am","force-stop","org.rlplayer.android.qa"],check=True)
+        check("verify-offline-"+port)
 if __name__=="__main__":main()

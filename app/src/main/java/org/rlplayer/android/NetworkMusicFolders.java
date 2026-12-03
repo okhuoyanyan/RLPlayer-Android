@@ -88,15 +88,14 @@ final class NetworkMusicFolders implements AutoCloseable {
 
     private void baidu(){
         PlayerSheet sheet=new PlayerSheet(host,NetworkMusicSource.BAIDU);
-        host.hint(sheet.body,UiStrings.t("在 OpenList 官网选择百度网盘的在线授权，登录百度并核对权限。返回后将刷新令牌或完整 JSON 粘贴在下方。"));
+        host.hint(sheet.body,UiStrings.t("在 OpenList 官网选择百度，勾选使用 OpenList 提供的参数。完成授权后可粘贴整段授权结果、含结果的 OpenList 官方链接，或单独的刷新令牌。"));
         sheet.keepOpenOption(UiStrings.t("打开 OpenList 授权页"),"api.oplist.org",false,()->{
             try{host.startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,
                     android.net.Uri.parse(BaiduMusicTransport.AUTHORIZE)));}
             catch(android.content.ActivityNotFoundException unavailable){host.toast(UiStrings.t("请在浏览器打开 api.oplist.org"));}
         });
         EditText token=input(sheet,UiStrings.t("刷新令牌或授权结果"),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        token.setTransformationMethod(PasswordTransformationMethod.getInstance());
-        token.setSaveEnabled(false);
+        OpenListLogin.grantInput(token);
         host.hint(sheet.body,UiStrings.t("授权信息用手机密钥加密保存。续期时将刷新令牌发送给 OpenList，浏览和读取文件直接连接百度。移除所有相关目录后不再保存此账号。"));
         TextView status=host.ui().label("",13,host.ui().muted,false);sheet.body.addView(status);
         sheet.keepOpenOption(UiStrings.t("验证授权并选择目录"),"",false,()->{

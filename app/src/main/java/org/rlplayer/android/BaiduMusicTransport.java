@@ -56,11 +56,9 @@ final class BaiduMusicTransport implements NetworkMusicTransport {
         try {return new JSONObject(s);}catch(JSONException e){throw fail("授权信息无效，请重新授权");}
     }
     static Connection authorize(Context context, OkHttpClient client, String input)throws IOException{
-        JSONObject data;
-        input=input.trim();
-        if(input.startsWith("{"))data=parse(input);
-        else {data=new JSONObject();add(data,"refresh_token",input);}
-        String refresh=token(data,"refresh_token");
+        String refresh;
+        try{refresh=OpenListGrant.parse("baidu",input,"").refresh();}
+        catch(IOException invalid){throw fail(invalid.getMessage());}
         String pair=renew(client,refresh);
         String access=token(parse(pair),"access_token");
         JSONObject result=query(client,"xpan/nas","uinfo",access);
