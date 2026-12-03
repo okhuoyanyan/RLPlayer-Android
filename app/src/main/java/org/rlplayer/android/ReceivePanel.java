@@ -35,16 +35,36 @@ final class ReceivePanel implements AutoCloseable {
                 try{
                     InetAddress peer=LanRenderer.address(input.getText().toString().trim());
                     var net=host.getSystemService(ConnectivityManager.class);
-                    Network network=net.getActiveNetwork();
-                    var caps=net.getNetworkCapabilities(network);
-                    if(caps==null||!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-                            ||caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))throw new IOException("请在 Wi-Fi 局域网内使用");
+                    Network network=wifi(net,peer);
                     InetAddress local=localAddress(net.getLinkProperties(network),peer);
                     active=new Session(host,network,local,peer);
                     var session=active;
                     session.present(()->{if(active==session)close();});
-                }catch(Exception bad){close();host.toast("无法开始接收，请核对发送端与手机在同一 Wi-Fi 网段");}
+                }catch(Exception bad){close();host.toast("无法开始接收，请核对 Wi-Fi 网段与局域网访问权限");}
             }).show();
+    }
+    // A VPN is often the app's default network even while the LAN is
+    // reachable. Obtain only the Wi-Fi address. Do not bind outgoing HTTP
+    // to an underlying network or change the system VPN policy.
+    static Network wifi(ConnectivityManager net,InetAddress peer)throws IOException{
+        Network active=net.getActiveNetwork();
+        var caps=net.getNetworkCapabilities(active);
+        if(caps==null)throw new IOException("网络已断开");
+        if(!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)){
+            if(caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))return active;
+            throw new IOException("请连接 Wi-Fi");
+        }
+        Network selected=null;
+        for(Network item:net.getAllNetworks()){
+            var c=net.getNetworkCapabilities(item);
+            if(c==null||!c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    ||c.hasTransport(NetworkCapabilities.TRANSPORT_VPN))continue;
+            try{localAddress(net.getLinkProperties(item),peer);}catch(IOException different){continue;}
+            if(selected!=null)throw new IOException("多个 Wi-Fi 网段重叠");
+            selected=item;
+        }
+        if(selected==null)throw new IOException("没有可用的 Wi-Fi 网段");
+        return selected;
     }
     static InetAddress localAddress(LinkProperties properties,InetAddress peer)throws IOException{
         if(properties!=null)for(LinkAddress a:properties.getLinkAddresses()){
@@ -68,7 +88,7 @@ final class ReceivePanel implements AutoCloseable {
         final PlaybackService player;
         final Handler main=new Handler(Looper.getMainLooper());
         final InetAddress local,peer;
-        final Network network;
+        final Network network,defaultRoute;
         final OkHttpClient client;
         final long until=SystemClock.elapsedRealtime()+3600000L;
         final ExecutorService worker=Executors.newSingleThreadExecutor();
@@ -87,9 +107,9 @@ final class ReceivePanel implements AutoCloseable {
             this.host=host;this.network=network;this.local=local;this.peer=peer;player=host.outputService();
             var builder=new OkHttpClient.Builder().followRedirects(false).retryOnConnectionFailure(false)
                     .proxy(java.net.Proxy.NO_PROXY).callTimeout(4,TimeUnit.MINUTES);
-            if(network!=null)builder.socketFactory(network.getSocketFactory());
-            else if(!BuildConfig.DEBUG||!host.getPackageName().endsWith(".qa")
-                    ||!local.isLoopbackAddress()||!peer.isLoopbackAddress())throw new IllegalStateException();
+            defaultRoute=host.getSystemService(ConnectivityManager.class).getActiveNetwork();
+            if(network==null&&(!BuildConfig.DEBUG||!host.getPackageName().endsWith(".qa")
+                    ||!local.isLoopbackAddress()||!peer.isLoopbackAddress()))throw new IllegalStateException();
             client=builder.build();
         }
         void present(Runnable finish){
@@ -111,7 +131,7 @@ final class ReceivePanel implements AutoCloseable {
                     ||host.castActive()||host.remoteMode())return false;
             if(network==null)return true;
             var net=host.getSystemService(ConnectivityManager.class);
-            if(!network.equals(net.getActiveNetwork()))return false;
+            if(defaultRoute==null||!defaultRoute.equals(net.getActiveNetwork()))return false;
             try{return local.equals(localAddress(net.getLinkProperties(network),peer));}
             catch(IOException changed){return false;}
         }
