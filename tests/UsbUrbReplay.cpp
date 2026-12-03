@@ -844,6 +844,77 @@ void dop_audit_ignores_rejected_submit() {
     check_dop_audit_errors(output, 0, 0, 0, 0);
 }
 
+void dop_queue_replay(int rate, Endpoint device, int expected_slots, unsigned packet_budget = 0) {
+    sim = {};
+    sim.eligible_out_packets = 0;
+    sim.packet_budget = packet_budget;
+    const int packet_rate = 8000 >> (device.interval - 1);
+    device.packet = ((rate + packet_rate - 1) / packet_rate) * 8;
+    Transport output(device, rate);
+    output.open(5);
+    require(stat_is(output, "outputQueueUrbCapacity", 5) && sim.urb_submit_calls == 0,
+            "DoP-specific queue affected the stream before DoP was enabled");
+    output.enable_dop();
+    output.enable_payload_audit();
+    const int queue_packets = expected_slots * 32;
+    const int queue_us = queue_packets * 1000000 / packet_rate;
+    require(stat_is(output, "outputQueueUrbCapacity", expected_slots) &&
+            stat_is(output, "outputInitialPacketsPerUrb", 32) &&
+            stat_is(output, "outputQueueBudgetUs", queue_us) && sim.urb_submit_calls == 0,
+            "DoP queue was not sized before the first submission");
+
+    if (!packet_budget) {
+        sim.delayed_poll = 9;
+        sim.delayed_poll_out_packets = 196; // 24.5 ms at 8,000 microframes/s.
+        sim.on_poll = [&] {
+            if (sim.polls + 1 == sim.delayed_poll)
+                require(output.progress()[1] > 0 && active_out_packets() == queue_packets,
+                        "the virtual service pause must start after media progress with the queue full");
+        };
+    }
+    constexpr size_t frames = 170002;
+    const auto input = dop_source(frames, 4);
+    output.write(input.data(), input.size());
+    output.finish();
+    check_layout_completion(output, frames, 8, 1);
+    check_dop_stats(output, 8, frames, frames);
+    check_dop_audit_errors(output, 0, 0, 0, 0);
+    require(std::equal(input.begin(), input.end(), sim.wire.begin()) &&
+            std::all_of(sim.packet_lengths.begin(), sim.packet_lengths.end(),
+                        [&](unsigned size) { return size <= static_cast<unsigned>(device.packet); }),
+            "DoP queue changed media bytes or exceeded the endpoint packet capacity");
+    if (packet_budget) {
+        require(sim.rejects > 0 && !stat_is(output, "outputSubmitMemoryFallbacks", 0) &&
+                stat_is(output, "firstOutputEnomemActivePackets", packet_budget) &&
+                stat_is(output, "outputMemoryPacketLimit", packet_budget) &&
+                stat_is(output, "outputQueueBudgetUs", packet_budget * 1000000L / packet_rate),
+                "DoP ENOMEM fallback did not honor the limit with requests already queued");
+    } else {
+        require(sim.rejects == 0 && sim.polls >= sim.delayed_poll &&
+                stat_is(output, "peakOutputPacketsSubmittedNotReaped", queue_packets) &&
+                stat_is(output, "outputQueueDrainsWhileFeeding", expected_slots == 12 ? 0 : 1),
+                "DoP pause did not distinguish the extended queue from the ordinary queue");
+    }
+}
+
+void zisan_dop_rate_preserves_pcm_and_native_queues() {
+    for (const bool raw : {false, true}) {
+        sim = {};
+        sim.eligible_out_packets = 0;
+        Transport output(endpoint(raw), 705600);
+        output.open(5);
+        require(stat_is(output, "outputInitialPacketsPerUrb", 32) &&
+                stat_is(output, "outputQueueUrbCapacity", 5) &&
+                stat_is(output, "outputQueueBudgetUs", 20000),
+                "the high-rate DoP queue affected PCM or native DSD");
+        output.write(payload.data(), payload.size());
+        output.finish();
+        check_wire(output, raw ? 0x69 : 0);
+        require(stat_is(output, "peakOutputPacketsSubmittedNotReaped", 160),
+                "PCM or native DSD used the extended DoP queue");
+    }
+}
+
 void dop_rejects_bad_payload() {
     sim = {};
     Transport output(endpoint(false, false), 176400);
@@ -1604,6 +1675,17 @@ int main() {
     test_case("dop_audit_non_idle_media_has_no_tail_errors", [] { dop_payload_audit(3, 4, DopAuditCase::NonIdle); });
     test_case("dop_audit_detects_swapped_markers_and_bad_tail", [] { dop_payload_audit(3, 4, DopAuditCase::Corrupt); });
     test_case("dop_audit_ignores_rejected_submit", dop_audit_ignores_rejected_submit);
+    test_case("dop_zisan_705600_survives_24_5ms_pause", [] { dop_queue_replay(705600, endpoint(false), 12); });
+    test_case("dop_zisan_768000_survives_24_5ms_pause", [] { dop_queue_replay(768000, endpoint(false), 12); });
+    test_case("dop_zisan_memory_fallback_keeps_active_urbs_and_media", [] { dop_queue_replay(705600, endpoint(false), 12, 192); });
+    test_case("dop_foreign_dac_keeps_normal_queue", [] { dop_queue_replay(705600, endpoint(false, false), 5); });
+    test_case("dop_zisan_lower_carrier_keeps_normal_queue", [] { dop_queue_replay(352800, endpoint(false), 5); });
+    test_case("dop_zisan_4000_packets_per_second_keeps_normal_queue", [] {
+        auto device = endpoint(false);
+        device.interval = 2;
+        dop_queue_replay(705600, device, 5);
+    });
+    test_case("dop_zisan_carrier_preserves_pcm_and_native_queues", zisan_dop_rate_preserves_pcm_and_native_queues);
     test_case("dop_rejects_bad_markers_padding_and_lengths", dop_rejects_bad_payload);
     test_case("dop_rejects_wrong_channel_count_and_carrier", dop_rejects_wrong_endpoint);
     test_case("dop_rejects_insufficient_high_rate_endpoint_capacity", dop_rejects_small_endpoint);

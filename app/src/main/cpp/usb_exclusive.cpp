@@ -39,6 +39,7 @@ constexpr size_t kZiSanPcmStartupBytes = 1536000 / 25 * 8; // 40 ms of stereo PC
 constexpr int kZiSanDsdStartupMs = 120;
 constexpr size_t kZiSanDsdStartupBytes = 1536000 * kZiSanDsdStartupMs / 1000 * 8;
 constexpr size_t kZiSanDsdQueueSlotsAt32Packets = 26; // 104 ms at 8,000 microframes/s.
+constexpr size_t kZiSanDopQueueSlotsAt32Packets = 12; // 48 ms at 8,000 microframes/s.
 constexpr int kZiSanDsdPrerollMs = 4200;
 constexpr int kZiSanDsdReferencePrerollMs = 350;
 // At 8,000 microframes/s these are 64 ms, 16 ms and 2 s of confirmed OUT.
@@ -93,6 +94,15 @@ constexpr bool zi_san_high_rate(bool zisan, int rate, int packets_per_second) {
     return zisan && packets_per_second == 8000 && (rate == 1411200 || rate == 1536000);
 }
 
+constexpr bool zi_san_dop256(bool zisan, int rate, int packets_per_second) {
+    return zisan && packets_per_second == 8000 && (rate == 705600 || rate == 768000);
+}
+
+constexpr bool can_resize_output_pool(bool zisan, bool dop, int rate, int packets_per_second) {
+    return zi_san_high_rate(zisan, rate, packets_per_second) ||
+        (dop && zi_san_dop256(zisan, rate, packets_per_second));
+}
+
 constexpr bool zi_san_dsd1024(const Endpoint& endpoint, int rate, int packets_per_second) {
     return zi_san_high_rate(endpoint.ziSan, rate, packets_per_second) && endpoint.rawDsd &&
         endpoint.configuration == 1 && endpoint.control == 0 && endpoint.clock == 4 &&
@@ -110,8 +120,8 @@ constexpr size_t output_queue_slots(size_t base_slots, int packets) {
     return base_slots * kPackets / packets;
 }
 
-constexpr bool may_recover_output_memory(bool zisan, int rate, int packets_per_second, int error) {
-    return zi_san_high_rate(zisan, rate, packets_per_second) && error == ENOMEM;
+constexpr bool may_recover_output_memory(bool zisan, int rate, int packets_per_second, int error, bool dop = false) {
+    return error == ENOMEM && can_resize_output_pool(zisan, dop, rate, packets_per_second);
 }
 
 static_assert(output_queue_slots(12, 16) * 16 == 384);
@@ -315,6 +325,12 @@ public:
             (endpoint_.subslot != 3 && endpoint_.subslot != 4) ||
             endpoint_.subslot < endpoint_.bits / 8)
             throw std::invalid_argument("DoP 载波规格不符");
+        if (!dop_ && zi_san_dop256(endpoint_.ziSan, rate_, packet_rate_)) {
+            // DoP is selected after open but before the first write. The 20 ms
+            // queue drained on this DAC, so reserve more time before submitting.
+            base_output_slots_ = kZiSanDopQueueSlotsAt32Packets;
+            prepare_output_urbs(initial_output_packets_);
+        }
         dop_ = true;
     }
 
@@ -790,7 +806,7 @@ private:
     }
 
     void grow_output_pool(int packets) {
-        if (!zi_san_high_rate(endpoint_.ziSan, rate_, packet_rate_)) return;
+        if (!can_resize_output_pool(endpoint_.ziSan, dop_, rate_, packet_rate_)) return;
         const size_t limit = output_memory_packet_limit_.load();
         const size_t nominal = output_queue_slots(base_output_slots_, packets);
         // Reserve one idle request to stage a probe without relaxing the cap.
@@ -879,7 +895,7 @@ private:
             return false;
         }
         if (!error) return true;
-        if (!may_recover_output_memory(endpoint_.ziSan, rate_, packet_rate_, error))
+        if (!may_recover_output_memory(endpoint_.ziSan, rate_, packet_rate_, error, dop_))
             submit_failure("OUT", urb, error);
         if (!first_rejected_output_bytes_.load())
             first_rejected_output_bytes_.store(urb.request->buffer_length);

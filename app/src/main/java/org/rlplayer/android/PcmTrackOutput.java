@@ -495,7 +495,7 @@ final class PcmTrackOutput implements AutoCloseable {
                     session.cancel();
                     continue;
                 }
-                try (AudioWorkerPriority priority = new AudioWorkerPriority(session.highRateZiSanPcm
+                try (AudioWorkerPriority priority = new AudioWorkerPriority(session.highRateZiSanPcm || session.highRateZiSanDop
                         || processedDsdStartup && session.ziSanProcessedDsd1024)) {
                     while (sameUsbRun(revision)) {
                         checkProducer();
@@ -581,7 +581,7 @@ final class PcmTrackOutput implements AutoCloseable {
     private void updateUsbStats(UsbExclusive.Session session, long sentBefore, long completedBefore,
                                 long origin, int rate, long[] progress, boolean forceSnapshot) {
         try {
-            if (session.highRateZiSanPcm) {
+            if (session.highRateZiSanPcm || session.highRateZiSanDop) {
                 session.progress(progress);
                 long now = android.os.SystemClock.elapsedRealtime();
                 if (forceSnapshot || now >= nextUsbStatsMs) {

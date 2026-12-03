@@ -349,6 +349,7 @@ public final class UsbExclusive {
     public static final class Session implements AutoCloseable {
         public final int rate, channels, bits;
         final boolean highRateZiSanPcm;
+        final boolean highRateZiSanDop;
         final boolean ziSanProcessedDsd1024;
         private final Object state = new Object();
         private long handle;
@@ -357,6 +358,7 @@ public final class UsbExclusive {
             rate = format.rate; channels = format.channels; bits = format.bits;
             highRateZiSanPcm = !dop && ziSanV19b && !format.alternate.rawDsd && channels == 2 && bits == 32
                     && format.alternate.subslot == 4 && (rate == 1411200 || rate == 1536000);
+            highRateZiSanDop = dop && ziSanV19b && channels == 2 && (rate == 705600 || rate == 768000);
             ziSanProcessedDsd1024 = ziSanV19b && format.alternate.rawDsd && format.alternate.alternative == 4
                     && (rate == 1411200 || rate == 1536000);
         }
