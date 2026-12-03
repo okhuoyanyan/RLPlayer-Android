@@ -475,6 +475,146 @@ std::vector<unsigned> normal(bool raw, int rate, int max_group = 32, int invalid
     return sim.packet_lengths;
 }
 
+void check_layout_completion(const Transport& output, size_t media_frames, size_t frame_bytes,
+                             size_t min_tail_frames) {
+    size_t bytes = 0;
+    for (auto packet : sim.packet_lengths) {
+        require(packet > 0 && packet % frame_bytes == 0, "misaligned USB packet");
+        bytes += packet;
+    }
+    const size_t media_bytes = media_frames * frame_bytes;
+    require(!sim.packet_lengths.empty() && bytes == sim.wire.size()
+            && bytes >= media_bytes + min_tail_frames * frame_bytes
+            && bytes - media_bytes < sim.packet_lengths.back(),
+            "expected idle frames in only the short final USB packet");
+    const auto progress = output.progress();
+    require(progress[0] == media_frames && progress[1] == media_frames
+            && stat_is(output, "submittedFrames", media_frames)
+            && stat_is(output, "completedFrames", media_frames)
+            && stat_is(output, "errors", 0) && sim.live.empty(),
+            "USB frame accounting included idle frames or lost media");
+}
+
+void multichannel_pcm(int channels, int bits) {
+    sim = {};
+    auto device = endpoint(false, false);
+    device.channels = channels;
+    device.bits = bits;
+    constexpr size_t frames = 1001;
+    const size_t input_frame = channels * (bits / 8);
+    const size_t wire_frame = channels * 4;
+    std::vector<uint8_t> input(frames * input_frame);
+    for (size_t frame = 0; frame < frames; ++frame) {
+        for (int channel = 0; channel < channels; ++channel) {
+            const auto sample = uint32_t(0x81395c21u + frame * 0x010403u + channel * 0x0d5a11u);
+            write_le(input.data() + frame * input_frame + channel * (bits / 8), bits / 8, sample);
+        }
+    }
+    Transport output(device, 48000);
+    output.open(5);
+    for (size_t frame = 0; frame < frames; frame += 137)
+        output.write(input.data() + frame * input_frame, std::min<size_t>(137, frames - frame) * input_frame);
+    require(sim.accepted > 0, "multi-write PCM was not queued before finish");
+    output.finish();
+    check_layout_completion(output, frames, wire_frame, 1);
+    for (size_t frame = 0; frame < frames; ++frame) {
+        for (int channel = 0; channel < channels; ++channel) {
+            const auto expected = read_le(input.data() + frame * input_frame + channel * (bits / 8), bits / 8);
+            const auto actual = read_le(sim.wire.data() + frame * wire_frame + channel * 4, 4);
+            require(actual == (bits == 24 ? expected << 8 : expected),
+                    "PCM sample bytes, channel order or low-byte padding differ");
+        }
+    }
+    require(std::all_of(sim.wire.begin() + frames * wire_frame, sim.wire.end(),
+                        [](uint8_t value) { return value == 0; }), "PCM tail was not zero-filled");
+}
+
+std::vector<uint8_t> dop_source(size_t frames, size_t width) {
+    std::vector<uint8_t> input(frames * 2 * width);
+    for (size_t frame = 0; frame < frames; ++frame) {
+        for (size_t channel = 0; channel < 2; ++channel) {
+            const auto end = input.data() + (frame * 2 + channel + 1) * width;
+            end[-3] = static_cast<uint8_t>(frame * 29 + channel * 83 + 0x21);
+            end[-2] = static_cast<uint8_t>(frame * 47 + channel * 117 + 0x39);
+            end[-1] = frame % 2 == 0 ? 0x05 : 0xfa;
+        }
+    }
+    return input;
+}
+
+void dop_carrier(int rate, size_t width, size_t subslot) {
+    sim = {};
+    auto device = endpoint(false, false);
+    device.bits = static_cast<int>(width * 8);
+    device.subslot = static_cast<int>(subslot);
+    constexpr size_t frames = 8002;
+    const size_t frame_bytes = 2 * width;
+    const auto input = dop_source(frames, width);
+    Transport output(device, rate);
+    output.open(5);
+    output.enable_dop();
+    for (size_t frame = 0; frame < frames; frame += 406)
+        output.write(input.data() + frame * frame_bytes, std::min<size_t>(406, frames - frame) * frame_bytes);
+    require(sim.accepted > 0, "multi-write DoP was not queued before finish");
+    output.finish();
+    check_layout_completion(output, frames, 2 * subslot, 2);
+    const auto wire = dop_source(frames, subslot);
+    require(std::equal(wire.begin(), wire.end(), sim.wire.begin()),
+            "DoP payload bytes or marker phase changed across writes or USB packets");
+    for (size_t frame = frames; frame < sim.wire.size() / (2 * subslot); ++frame) {
+        for (size_t channel = 0; channel < 2; ++channel) {
+            const auto end = sim.wire.data() + (frame * 2 + channel + 1) * subslot;
+            require((subslot == 3 || end[-4] == 0) && end[-3] == 0x69 && end[-2] == 0x69
+                    && end[-1] == (frame % 2 == 0 ? 0x05 : 0xfa),
+                    "short final DoP packet has incorrect idle bytes, padding or marker phase");
+        }
+    }
+}
+
+void dop_rejects_bad_payload() {
+    sim = {};
+    Transport output(endpoint(false, false), 176400);
+    output.open(5);
+    output.enable_dop();
+    const auto good = dop_source(512, 4);
+    for (auto [offset, length] : {std::pair<size_t, size_t>{7, good.size()},
+                                 {good.size() - 1, good.size()}, {good.size() - 4, good.size()},
+                                 {0, 8}, {0, 7}}) {
+        auto bad = good;
+        if (length == bad.size()) bad[offset] ^= 1;
+        bool rejected = false;
+        try { output.write(bad.data(), length); }
+        catch (const std::invalid_argument&) { rejected = length % 8 == 0; }
+        catch (const std::runtime_error&) { rejected = length % 8 != 0; }
+        const auto progress = output.progress();
+        require(rejected && sim.wire.empty() && sim.accepted == 0
+                && progress[0] == 0 && progress[1] == 0
+                && stat_is(output, "firstWriteInputFrames", 0),
+                "malformed DoP write was accepted or committed part of its payload");
+    }
+    output.write(good.data(), good.size());
+    output.finish();
+    check_layout_completion(output, good.size() / 8, 8, 1);
+    require(std::equal(good.begin(), good.end(), sim.wire.begin()),
+            "rejected DoP writes leaked bytes into a subsequent valid write");
+}
+
+void dop_rejects_wrong_endpoint() {
+    for (const auto [channels, rate] : {std::pair{1, 176400}, {4, 176400},
+                                       {6, 176400}, {8, 176400}, {2, 96000}, {2, 352801}}) {
+        sim = {};
+        auto device = endpoint(false, false);
+        device.channels = channels;
+        Transport output(device, rate);
+        output.open(5);
+        bool rejected = false;
+        try { output.enable_dop(); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        require(rejected && sim.wire.empty() && sim.accepted == 0,
+                "DoP enabled on an unsupported channel count or carrier clock");
+    }
+}
+
 void partial_accept(int groups, bool capped = false) {
     sim = {};
     sim.fail_at_active_prefix = groups;
@@ -1145,6 +1285,22 @@ int main() {
     test_case("pcm_short_final_chunk_preserves_only_real_frames", [] { pcm_startup(1536000, true); });
     test_case("pcm_startup_cancel_cannot_submit_source", [] { pcm_abort_startup(false); });
     test_case("pcm_startup_detach_cannot_submit_source", [] { pcm_abort_startup(true); });
+    for (const int channels : {4, 6, 8}) {
+        for (const int bits : {24, 32}) {
+            const auto name = "pcm_" + std::to_string(channels) + "ch_" + std::to_string(bits) + "bit";
+            test_case(name.c_str(), [=] { multichannel_pcm(channels, bits); });
+        }
+    }
+    for (const int rate : {176400, 192000, 352800, 384000, 705600, 768000}) {
+        for (const size_t width : {3, 4}) {
+            const auto name = "dop_" + std::to_string(rate) + "hz_" + std::to_string(width) + "byte";
+            test_case(name.c_str(), [=] { dop_carrier(rate, width, width); });
+        }
+        const auto padded = "dop_" + std::to_string(rate) + "hz_24in32";
+        test_case(padded.c_str(), [=] { dop_carrier(rate, 3, 4); });
+    }
+    test_case("dop_rejects_bad_markers_padding_and_lengths", dop_rejects_bad_payload);
+    test_case("dop_rejects_wrong_channel_count_and_carrier", dop_rejects_wrong_endpoint);
     test_case("sparse_usb_actual_stereo_pilots", [] { sparse_pcm<Transport>(false); });
     test_case("sparse_usb_actual_silence_control", [] { sparse_pcm<Transport>(true); });
     test_case("dsd_0ms_negative_control_native_payload", [] { a_b_preroll<Transport>(false, false, false); });
