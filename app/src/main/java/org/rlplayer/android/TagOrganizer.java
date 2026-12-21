@@ -115,29 +115,60 @@ final class TagOrganizer {
         d.show();
     }
 
+    static void configureGlobal(MainActivity host) {
+        configureDialog(host, null);
+    }
+
     private void configure() {
+        configureDialog(host, this::show);
+    }
+
+    private static void configureDialog(MainActivity host, Runnable onBack) {
         Service saved;
-        try{saved=config();}catch(Exception e){saved=null;}
-        final Service old=saved;
-        var body=host.ui().stack();
-        var url=input(body,"完整 HTTPS 地址",old==null?"https://api.deepseek.com/chat/completions":old.url());
-        var model=input(body,"模型名称",old==null?"":old.model());
-        var key=MetadataSources.secretField(host,old==null?"API 密钥（如需）":"留空沿用密钥，仅限相同地址");
+        try {
+            String value = MetadataVault.read(host, SLOT);
+            if (value.isEmpty()) saved = null;
+            else {
+                JSONObject s = new JSONObject(value);
+                saved = new Service(s.getString("url"), s.getString("model"), s.getString("key"));
+            }
+        } catch (Exception e) { saved = null; }
+        final Service old = saved;
+        var body = host.ui().stack();
+        body.addView(host.ui().label("完整 HTTPS 地址（Chat Completions）", 13, host.ui().muted, false));
+        var url = host.ui().input("完整 HTTPS 地址");
+        url.setSingleLine();
+        url.setText(old == null ? "https://api.deepseek.com/chat/completions" : old.url());
+        body.addView(url);
+
+        body.addView(host.ui().label("模型名称", 13, host.ui().muted, false));
+        var model = host.ui().input("模型名称");
+        model.setSingleLine();
+        model.setText(old == null ? "" : old.model());
+        body.addView(model);
+
+        var key = MetadataSources.secretField(host, old == null ? "API 密钥（如需）" : "留空沿用密钥，仅限相同地址");
         body.addView(key);
-        var dialog=host.dialog().setTitle("AI 资料服务").setView(body)
-                .setNegativeButton("取消",null).setNeutralButton("移除配置",(d,i)->{
-                    try{MetadataVault.put(host,SLOT,"");show();}catch(Exception failed){host.toast("移除失败");}
-                }).setPositiveButton("保存",(d,i)->{
+        var dialog = host.dialog().setTitle("AI 接入与模型配置").setView(body)
+                .setNegativeButton("取消", null).setNeutralButton("移除配置", (d, i) -> {
                     try {
-                        String endpoint=url.getText().toString().trim(),secret=key.getText().toString().trim();
+                        MetadataVault.put(host, SLOT, "");
+                        if (onBack != null) onBack.run();
+                        else host.toast("已移除 AI 配置");
+                    } catch (Exception failed) { host.toast("移除失败"); }
+                }).setPositiveButton("保存", (d, i) -> {
+                    try {
+                        String endpoint = url.getText().toString().trim(), secret = key.getText().toString().trim();
                         key.setText("");
-                        if(secret.isEmpty()&&old!=null&&old.url().equals(endpoint))secret=old.key();
-                        Service next=new Service(endpoint,model.getText().toString().trim(),secret);
-                        MetadataVault.put(host,SLOT,new JSONObject().put("url",next.url()).put("model",next.model()).put("key",next.key()).toString());
-                        show();
-                    } catch(Exception failed){host.toast("请检查 HTTPS 地址、模型名称和密钥");}
+                        if (secret.isEmpty() && old != null && old.url().equals(endpoint)) secret = old.key();
+                        Service next = new Service(endpoint, model.getText().toString().trim(), secret);
+                        MetadataVault.put(host, SLOT, new JSONObject().put("url", next.url()).put("model", next.model()).put("key", next.key()).toString());
+                        host.toast("已保存 AI 接入配置");
+                        if (onBack != null) onBack.run();
+                    } catch (Exception failed) { host.toast("请检查 HTTPS 地址、模型名称和密钥"); }
                 }).create();
-        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);dialog.show();
+        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.show();
     }
     private void ask(Tags current) {
         if(host.getSharedPreferences("metadata-sources",0).getBoolean("offline",false)){

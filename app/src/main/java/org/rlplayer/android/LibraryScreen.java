@@ -33,17 +33,29 @@ import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 
 final class LibraryScreen {
-    private static final String[] CATEGORIES = {"专辑", "歌曲", "艺人", "歌单"};
+    private static final String[] CATEGORIES = {"我的最爱", "文件夹", "专辑", "歌曲", "艺人", "歌单"};
+    private static final int CAT_FAVORITES = 0, CAT_FOLDERS = 1, CAT_ALBUMS = 2, CAT_TRACKS = 3, CAT_ARTISTS = 4, CAT_PLAYLISTS = 5;
     private final MainActivity activity;
     private final NetworkMusicFolders network;
-    private int category, detailType;
+    private int category = CAT_ALBUMS, detailType;
     private String detailKey = "", detailTitle = "";
+    private String currentFolder = "";
     private String albumTrackId;
     private TextView scanMessage;
     private LinearLayout categoryBody;
     private final java.util.concurrent.ExecutorService browse=java.util.concurrent.Executors.newSingleThreadExecutor();
     private volatile long pageRequest, searchRequest;
     private volatile Catalog catalog;
+
+    private static final class FolderView {
+        final String path;
+        final List<FolderEntry> subfolders;
+        final List<MusicLibrary.Track> tracks;
+        FolderView(String path, List<FolderEntry> subfolders, List<MusicLibrary.Track> tracks) {
+            this.path = path; this.subfolders = subfolders; this.tracks = tracks;
+        }
+    }
+    private record FolderEntry(String name, String fullPath, int count, MusicLibrary.Track preview) {}
 
     private static final class Catalog {
         final long revision;
@@ -54,6 +66,7 @@ final class LibraryScreen {
         Map<String,List<MusicLibrary.Track>> members;
         Map<String,Integer> artists;
         Map<String,List<MusicLibrary.Track>> byArtist;
+        Map<String, List<MusicLibrary.Track>> byFolder;
         Catalog(MusicLibrary library) {
             revision=library.metadataRevision();scan=library.scanRevision();tracks=library.tracks();
         }
@@ -62,7 +75,7 @@ final class LibraryScreen {
                     && unknownArtist.equals(UiStrings.t("未知艺人"));
         }
         void prepare(int category) {
-            if(category==0 && albums==null){
+            if(category==CAT_ALBUMS && albums==null){
                 Map<String,MusicLibrary.Track> unique=new LinkedHashMap<>();
                 members=new LinkedHashMap<>();
                 java.util.Set<android.net.Uri> cueSources=new java.util.HashSet<>();
@@ -75,7 +88,7 @@ final class LibraryScreen {
                     if(old==null || (old.artwork==null && track.artwork!=null))unique.put(key,track);
                 }
                 albums=new ArrayList<>(unique.values());
-            }else if(category==2 && artists==null){
+            }else if(category==CAT_ARTISTS && artists==null){
                 var counts=new LinkedHashMap<String,Integer>();
                 byArtist=new LinkedHashMap<>();
                 for(var t:tracks)for(String name:artistCredits(t)){
@@ -83,6 +96,13 @@ final class LibraryScreen {
                     byArtist.computeIfAbsent(name,n->new ArrayList<>()).add(t);
                 }
                 artists=counts;
+            }else if(category==CAT_FOLDERS && byFolder==null){
+                Map<String, List<MusicLibrary.Track>> grouped = new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+                for (var t : tracks) {
+                    String folder = trackFolderPath(t);
+                    grouped.computeIfAbsent(folder, k -> new ArrayList<>()).add(t);
+                }
+                byFolder = grouped;
             }
         }
     }
@@ -103,8 +123,19 @@ final class LibraryScreen {
     void close() { network.close(); pageRequest++;searchRequest++;browse.shutdownNow();catalog=null; }
     private MusicLibrary library() { return activity.library(); }
     private PlayerUi ui() { return activity.ui(); }
-    void openFavorites() { activity.navigate(MainActivity.FAVORITES); }
-    void openPlaylists() { category = 3; activity.navigate(MainActivity.LIBRARY); }
+    void openFavorites() { category = CAT_FAVORITES; activity.navigate(MainActivity.LIBRARY); }
+    void openFolders() { category = CAT_FOLDERS; activity.navigate(MainActivity.LIBRARY); }
+    void openPlaylists() { category = CAT_PLAYLISTS; activity.navigate(MainActivity.LIBRARY); }
+    boolean navigateFolderBack() {
+        if (category != CAT_FOLDERS || currentFolder.isEmpty()) return false;
+        int slash = currentFolder.lastIndexOf('/');
+        currentFolder = slash > 0 ? currentFolder.substring(0, slash) : "";
+        if (categoryBody != null) {
+            categoryBody.removeAllViews();
+            renderCategory(categoryBody);
+        }
+        return true;
+    }
     String detailTitle() { return detailTitle; }
     void detachScanMessage() { pageRequest++; scanMessage = null; categoryBody = null; }
 
@@ -122,7 +153,10 @@ final class LibraryScreen {
         if (tracks.isEmpty()) {
             LinearLayout page = activity.scroll(content);
             activity.hint(page, UiStrings.t("点歌曲旁的红心，就能在这里找到它。"));
-            page.addView(ui.chip(UiStrings.t("去曲库"), false, () -> activity.navigate(MainActivity.LIBRARY)));
+            page.addView(ui.chip(UiStrings.t("去浏览专辑"), false, () -> {
+                category = CAT_ALBUMS;
+                activity.navigate(MainActivity.LIBRARY);
+            }));
         } else {
             boolean compact = activity.wide() && !activity.largeScreen();
             LinearLayout head = ui.row();
@@ -228,7 +262,7 @@ final class LibraryScreen {
     private void renderCategory(LinearLayout content) {
         int mode=category;
         long sequence=++pageRequest;
-        if(mode==3){renderCategory(content,null);return;}
+        if(mode==CAT_FAVORITES || mode==CAT_PLAYLISTS){renderCategory(content,null);return;}
         if(!library().largeCatalog()){
             catalog=null;
             Catalog small=new Catalog(library());
@@ -251,14 +285,22 @@ final class LibraryScreen {
     }
 
     private void renderCategory(LinearLayout content,Catalog data) {
-        if (category == 1) {
+        if (category == CAT_FAVORITES) {
+            favorites(content);
+            return;
+        }
+        if (category == CAT_FOLDERS) {
+            renderFolders(content, data);
+            return;
+        }
+        if (category == CAT_TRACKS) {
             List<MusicLibrary.Track> tracks = data.tracks;
             if (tracks.isEmpty()) emptyMusic(activity.scroll(content), UiStrings.t("从设备添加文件或文件夹。"), true);
             else content.addView(list(tracks, index -> activity.playAlbumFrom(tracks.get(index)), index -> trackActions(tracks.get(index))),
                     new LinearLayout.LayoutParams(-1, 0, 1));
             return;
         }
-        if (category == 3) {
+        if (category == CAT_PLAYLISTS) {
             LinearLayout page = activity.scroll(content);
             activity.listeningHeading(page, UiStrings.t("我的歌单"), null, UiStrings.t("新建歌单"), this::newPlaylist);
             List<MusicLibrary.Playlist> lists = library().playlists();
@@ -266,7 +308,7 @@ final class LibraryScreen {
             for (MusicLibrary.Playlist entry : lists) {
                 playlistRow(page, entry);
             }
-        } else if (category == 0) {
+        } else if (category == CAT_ALBUMS) {
             List<MusicLibrary.Track> albums = data.albums;
             if (albums.isEmpty()) emptyMusic(activity.scroll(content), UiStrings.t("导入文件后，可按专辑浏览本机音乐。"), true);
             else content.addView(albumGrid(albums, data.members), new LinearLayout.LayoutParams(-1, 0, 1));
@@ -275,6 +317,171 @@ final class LibraryScreen {
             if (counts.isEmpty()) emptyMusic(activity.scroll(content), UiStrings.t("导入的音乐可按艺人浏览。"), true);
             else content.addView(artists(counts), new LinearLayout.LayoutParams(-1, 0, 1));
         }
+    }
+
+    private static String trackFolderPath(MusicLibrary.Track track) {
+        if (track == null || track.uri == null) return UiStrings.t("其他位置");
+        String folder = track.coverFolder();
+        if (folder == null || folder.trim().isEmpty()) {
+            String raw = android.net.Uri.decode(String.valueOf(track.uri));
+            int lastColon = raw.lastIndexOf(':');
+            if (lastColon >= 0 && lastColon + 1 < raw.length()) {
+                folder = raw.substring(lastColon + 1);
+                int lastSlash = folder.lastIndexOf('/');
+                if (lastSlash > 0) folder = folder.substring(0, lastSlash);
+            }
+        }
+        if (folder == null || folder.trim().isEmpty()) return UiStrings.t("单曲导入");
+        String clean = android.net.Uri.decode(folder).replace('\\', '/').replaceAll("^/+", "").replaceAll("/+$", "");
+        if (clean.startsWith("com.android.externalstorage.documents")) {
+            clean = clean.substring("com.android.externalstorage.documents".length()).replaceAll("^[:/]+", "");
+        }
+        if (clean.regionMatches(true, 0, "primary:", 0, 8)) clean = clean.substring(8);
+        else if (clean.regionMatches(true, 0, "primary/", 0, 8)) clean = clean.substring(8);
+        else if ("primary".equalsIgnoreCase(clean)) clean = "";
+        int colon = clean.indexOf(':');
+        if (colon >= 0 && colon + 1 < clean.length() && !clean.contains("://")) {
+            String volume = clean.substring(0, colon);
+            String rest = clean.substring(colon + 1).replaceAll("^/+", "");
+            if ("primary".equalsIgnoreCase(volume)) clean = rest;
+            else clean = (volume.isEmpty() ? "" : volume + "/") + rest;
+        }
+        clean = clean.replaceAll("^/+", "").replaceAll("/+$", "");
+        return clean.isEmpty() ? UiStrings.t("内部存储") : clean;
+    }
+
+    private void renderFolders(LinearLayout content, Catalog data) {
+        PlayerUi ui = ui();
+        Map<String, List<MusicLibrary.Track>> map = data.byFolder;
+        if (map == null || map.isEmpty()) {
+            emptyMusic(activity.scroll(content), UiStrings.t("导入音乐文件夹或单曲后，可按目录结构浏览。"), true);
+            return;
+        }
+        String prefix = currentFolder == null ? "" : currentFolder.trim();
+        if (!prefix.isEmpty() && !hasFolderContent(map, prefix)) {
+            prefix = "";
+            currentFolder = "";
+        }
+        Map<String, Integer> subCounts = new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        Map<String, MusicLibrary.Track> subPreview = new java.util.HashMap<>();
+        List<MusicLibrary.Track> directTracks = new ArrayList<>();
+        List<MusicLibrary.Track> recursiveTracks = new ArrayList<>();
+        for (Map.Entry<String, List<MusicLibrary.Track>> entry : map.entrySet()) {
+            String path = entry.getKey();
+            if (prefix.isEmpty()) {
+                int slash = path.indexOf('/');
+                if (slash < 0) {
+                    subCounts.merge(path, entry.getValue().size(), Integer::sum);
+                    subPreview.putIfAbsent(path, entry.getValue().get(0));
+                } else {
+                    String top = path.substring(0, slash);
+                    subCounts.merge(top, entry.getValue().size(), Integer::sum);
+                    subPreview.putIfAbsent(top, entry.getValue().get(0));
+                }
+            } else if (path.equals(prefix)) {
+                directTracks.addAll(entry.getValue());
+                recursiveTracks.addAll(entry.getValue());
+            } else if (path.startsWith(prefix + "/")) {
+                recursiveTracks.addAll(entry.getValue());
+                String rest = path.substring(prefix.length() + 1);
+                int slash = rest.indexOf('/');
+                String childName = slash < 0 ? rest : rest.substring(0, slash);
+                String childFull = prefix + "/" + childName;
+                subCounts.merge(childFull, entry.getValue().size(), Integer::sum);
+                subPreview.putIfAbsent(childFull, entry.getValue().get(0));
+            }
+        }
+        if (prefix.isEmpty() && subCounts.size() == 1) {
+            // If only one root folder exists, stay at root or allow clicking into it cleanly.
+        }
+        LinearLayout headerBar = ui.row();
+        headerBar.setPaddingRelative(ui.dp(17), ui.dp(4), ui.dp(17), ui.dp(6));
+        if (!prefix.isEmpty()) {
+            View back = ui.iconButton("back", UiStrings.t("返回上级目录"), this::navigateFolderBack);
+            headerBar.addView(back, ui.size(40, 40));
+            ui.gap(headerBar, 4);
+        }
+        TextView pathLabel = ui.oneLine(prefix.isEmpty() ? UiStrings.t("全部文件夹") : prefix, 13, prefix.isEmpty() ? ui.muted : ui.ink, !prefix.isEmpty());
+        headerBar.addView(pathLabel, ui.weight());
+        List<MusicLibrary.Track> playScope = prefix.isEmpty() ? data.tracks : recursiveTracks;
+        if (!playScope.isEmpty()) {
+            TextView playAll = ui.pill(UiStrings.t("播放全部"), true, () -> activity.play(playScope, 0));
+            headerBar.addView(playAll, ui.size(-2, -2));
+        }
+        content.addView(headerBar);
+
+        ArrayList<Object> rows = new ArrayList<>();
+        for (Map.Entry<String, Integer> sub : subCounts.entrySet()) {
+            String full = sub.getKey();
+            int slash = full.lastIndexOf('/');
+            String name = slash < 0 ? full : full.substring(slash + 1);
+            rows.add(new FolderEntry(name, full, sub.getValue(), subPreview.get(full)));
+        }
+        rows.addAll(directTracks);
+
+        ListView list = new ListView(activity);
+        list.setTag("library-folders");
+        ui.focusList(list);
+        list.setDivider(new ColorDrawable(ui.line));
+        list.setDividerHeight(1);
+        list.setPadding(ui.dp(17), 0, ui.dp(17), 0);
+        list.setClipToPadding(false);
+        list.setAdapter(new BaseAdapter() {
+            @Override public int getCount() { return rows.size(); }
+            @Override public Object getItem(int position) { return rows.get(position); }
+            @Override public long getItemId(int position) { return position; }
+            @Override public int getItemViewType(int position) { return rows.get(position) instanceof FolderEntry ? 0 : 1; }
+            @Override public int getViewTypeCount() { return 2; }
+            @Override public View getView(int position, View convertView, ViewGroup parent) {
+                Object item = rows.get(position);
+                if (item instanceof FolderEntry folder) {
+                    LinearLayout row = ui.row();
+                    row.setMinimumHeight(ui.dp(activity.largeScreen() ? 70 : 58));
+                    row.setPadding(0, ui.dp(6), 0, ui.dp(6));
+                    View icon = ui.icon("folder", ui.accent);
+                    icon.setBackground(ui.box(ui.tint, 10, false));
+                    row.addView(icon, ui.size(40, 40));
+                    ui.gap(row, 12);
+                    LinearLayout words = ui.stack();
+                    words.addView(ui.oneLine(folder.name(), 15, ui.ink, true));
+                    ui.gap(words, 3);
+                    words.addView(ui.label(UiStrings.f("%1$s 首歌曲", folder.count()), 12, ui.muted, false));
+                    row.addView(words, ui.weight());
+                    row.addView(ui.icon("forward", ui.muted), ui.size(28, 32));
+                    return row;
+                }
+                MusicLibrary.Track track = (MusicLibrary.Track) item;
+                return row(track, true, () -> trackActions(track), false, false);
+            }
+        });
+        list.setOnItemClickListener((parent, view, position, id) -> {
+            Object item = rows.get(position);
+            if (item instanceof FolderEntry folder) {
+                currentFolder = folder.fullPath();
+                if (categoryBody != null) {
+                    categoryBody.removeAllViews();
+                    renderCategory(categoryBody);
+                }
+            } else if (item instanceof MusicLibrary.Track track) {
+                int idx = directTracks.indexOf(track);
+                activity.play(directTracks, Math.max(0, idx));
+            }
+        });
+        list.setOnItemLongClickListener((parent, view, position, id) -> {
+            Object item = rows.get(position);
+            if (item instanceof MusicLibrary.Track track) {
+                trackActions(track);
+                return true;
+            }
+            return false;
+        });
+        content.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+    }
+
+    private static boolean hasFolderContent(Map<String, List<MusicLibrary.Track>> map, String prefix) {
+        if (map.containsKey(prefix)) return true;
+        for (String key : map.keySet()) if (key.startsWith(prefix + "/")) return true;
+        return false;
     }
 
     private ListView artists(Map<String, Integer> counts) {
@@ -513,6 +720,26 @@ final class LibraryScreen {
     private void emptyMusic(LinearLayout parent, String message, boolean add) {
         activity.hint(parent, message);
         if (add) parent.addView(ui().chip(UiStrings.t("添加音乐"), true, this::manage));
+    }
+
+    void manageLocalMedia() {
+        PlayerSheet sheet = new PlayerSheet(activity, UiStrings.t("本地媒体位置设置"));
+        sheet.option(UiStrings.t("添加音乐文件"), "", false, () -> activity.pickAudio(MainActivity.FILES, true));
+        sheet.option(UiStrings.t("授权本地音乐文件夹"), UiStrings.t("将 CUE 曲目表和整轨音频放在同一目录即可自动分轨"), false,
+                () -> activity.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),
+                        MainActivity.DIRECTORY));
+        sheet.option(UiStrings.t("重新扫描本机曲库"), "", false, () -> { library().rescan(); activity.navigate(MainActivity.LIBRARY); });
+        if (library().scanState().running) sheet.option(UiStrings.t("取消当前扫描"), "", false, () -> library().cancelScan());
+        sheet.present();
+    }
+
+    void manageStreaming() {
+        network.chooseStreaming();
+    }
+
+    void manageCloudStorage() {
+        network.chooseCloudStorage();
     }
 
     void manage() {

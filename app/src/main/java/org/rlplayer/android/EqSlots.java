@@ -9,12 +9,23 @@ import org.json.JSONObject;
 
 /** Only the two EQ layers travel between banks. Output, gain, filters and routing stay with the destination. */
 final class EqSlots {
+    static final int COUNT = 8;
     private static final String[] KEYS={"eq","eqPreampDb","headphoneEq"};
     private final SharedPreferences storage;
     EqSlots(Context context) { storage=context.getSharedPreferences("equalizer-slots",Context.MODE_PRIVATE); }
     private static String key(int slot) {
-        if(slot<0 || slot>=16)throw new IllegalArgumentException();
+        if(slot<0 || slot>=COUNT)throw new IllegalArgumentException();
         return "eq"+slot;
+    }
+    boolean has(int i) { return !title(i).isEmpty() && storage.contains(key(i)); }
+    String source(int i) { return storage.getString(key(i)+"_src", "custom"); }
+    void save(int slot, String label, JSONObject effects, String src) throws JSONException {
+        save(slot, label, effects);
+        storage.edit().putString(key(slot)+"_src", src == null || src.isEmpty() ? "custom" : src).commit();
+    }
+    JSONObject readRaw(int slot) throws JSONException {
+        String raw = storage.getString(key(slot), "");
+        return raw.isEmpty() ? null : new JSONObject(raw);
     }
     String title(int i) { return storage.getString(key(i)+"_name",""); }
     private static String name(String label) {
@@ -31,7 +42,7 @@ final class EqSlots {
         if(!storage.contains(key(slot)))throw new IllegalStateException();
         if(!storage.edit().putString(key(slot)+"_name",name(label)).commit())throw new IllegalStateException();
     }
-    boolean remove(int slot){return storage.edit().remove(key(slot)).remove(key(slot)+"_name").commit();}
+    boolean remove(int slot){return storage.edit().remove(key(slot)).remove(key(slot)+"_name").remove(key(slot)+"_src").commit();}
     JSONObject load(int slot,JSONObject dest)throws JSONException{
         return combine(dest,new JSONObject(storage.getString(key(slot),"")));
     }
@@ -60,7 +71,7 @@ final class EqSlots {
     }
     static void show(MainActivity host,int bank) {
         EqSlots store=new EqSlots(host);
-        String[] labels=new String[16];
+        String[] labels=new String[COUNT];
         for(int i=0;i<labels.length;i++)
             labels[i]=(i+1)+"  ·  "+(store.title(i).isEmpty()?UiStrings.t("空位"):store.title(i));
         host.dialog().setTitle(UiStrings.t("均衡器预设库")+" · "+host.bankLabel(bank)).setItems(labels,(d,i)->{

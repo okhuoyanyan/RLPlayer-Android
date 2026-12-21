@@ -27,6 +27,7 @@ import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
+import org.json.JSONObject;
 import org.rlplayer.android.cast.CastSession;
 
 import java.io.File;
@@ -42,14 +43,14 @@ import java.util.concurrent.ExecutorService;
 import java.util.function.BiConsumer;
 
 public final class MainActivity extends Activity {
-    static final int LISTEN = 0, LIBRARY = 1, STUDIO = 2, DEVICES = 3, NOW = 4, DETAIL = 5, FAVORITES = 6;
+    static final int LISTEN = 0, LIBRARY = 1, STUDIO = 2, DEVICES = 3, NOW = 4, DETAIL = 5, FAVORITES = 6, EFFECTS = 7;
     static final int FILES = 11, DIRECTORY = 12, EXPORT = 13, TRANSFER = 14, EQ_IMPORT = 16, HEADPHONE_IMPORT = 17, IR_IMPORT = 65;
     static final String SCREEN_DIRECTION_KEY = ScreenDirection.KEY;
     static final int STUDIO_PCM_FILE = 61, STUDIO_DSD_FILE = 62, LOCAL_COVER_IMAGE = 63, CAST_SCREEN = 64;
     static final int BATCH_EXPORT_DIRECTORY = 7841;
-    private static final int[] NAV_SCREENS = {FAVORITES, LISTEN, LIBRARY, STUDIO};
-    private static final String[] NAV_NAMES = {"我的最爱", "聆听", "曲库", "音乐台"};
-    private static final String[] NAV_ICONS = {"heart", "listen", "library", "studio"};
+    private static final int[] NAV_SCREENS = {LISTEN, STUDIO, EFFECTS, LIBRARY};
+    private static final String[] NAV_NAMES = {"聆听室", "音乐台", "音效", "曲库"};
+    private static final String[] NAV_ICONS = {"listen", "studio", "eq", "library"};
     private final Handler main = new Handler(Looper.getMainLooper());
     private PcPlaybackWatch pcPlaybackWatch;
     private final ExecutorService images = Executors.newFixedThreadPool(2);
@@ -95,6 +96,8 @@ public final class MainActivity extends Activity {
     private LocalAudio audio;
     private LibraryScreen libraryScreen;
     private StudioScreen studio;
+    private EffectsScreen effectsScreen;
+    private RleBridge rleBridge;
     private SignalChainCard signalCard;
     private LyricsScreen lyrics;
     private MetadataPanel metadataPanel;
@@ -124,6 +127,9 @@ public final class MainActivity extends Activity {
     private boolean renderedDsd, renderedWide;
     private int screen = LISTEN, backScreen = LISTEN, bank, appliedBank;
     private int nowBackScreen = LISTEN;
+    private int nowPage = 1;
+    private android.widget.HorizontalScrollView nowPager;
+    private LinearLayout nowTabsHolder;
     private boolean nowLyrics, nowSystemImmersive;
     private boolean wide, light, bound, seeking, detailReturnsToNow, visible;
     private MusicLibrary.Track pcmStudioSource;
@@ -135,6 +141,9 @@ public final class MainActivity extends Activity {
                 .setType("application/zip").putExtra(Intent.EXTRA_TITLE,"RLPlayer.zip"),LocalFeedback.SAVE);
     }
     int eqImportSlot() { return eqImportSlot; }
+    void setEqImportSlot(int slot) { eqImportSlot = Math.max(0, Math.min(StudioScreen.BANKS.length - 1, slot)); }
+    RleBridge rleBridge() { return rleBridge; }
+    void refreshEffects() { if (screen == EFFECTS || screen == STUDIO) rebuild(); }
     private Uri awaitingStudioFile;
     private boolean awaitingStudioDsd;
     private volatile boolean closed;
@@ -163,7 +172,7 @@ public final class MainActivity extends Activity {
             metadataPanel.libraryUpdated();
             enrichPlaying();
         }
-        if (!closed && (screen == LISTEN || screen == NOW || screen == LIBRARY || screen == DETAIL || screen == FAVORITES)) {
+        if (!closed && (screen == LISTEN || screen == NOW || screen == LIBRARY || screen == DETAIL || screen == FAVORITES || screen == EFFECTS)) {
             if (!library.scanState().running || !libraryScreen.updateScanMessage()) rebuild();
         }
     };
@@ -215,8 +224,8 @@ public final class MainActivity extends Activity {
         preferences = getSharedPreferences("player-ui", MODE_PRIVATE);
         ScreenDirection.apply(this);
         light = preferences.getBoolean("light", false);
-        bank = preferences.getInt("bank", 0);
-        appliedBank = preferences.getInt("applied_bank", 0);
+        bank = Math.max(0, Math.min(StudioScreen.BANKS.length - 1, preferences.getInt("bank", 0)));
+        appliedBank = Math.max(0, Math.min(StudioScreen.BANKS.length - 1, preferences.getInt("applied_bank", 0)));
         if (ListeningMode.current(this) == ListeningMode.CUSTOM && !preferences.contains("live_studio")) {
             bank = appliedBank;
             StudioBank.loadActive(preferences).save(preferences, bank);
@@ -226,6 +235,7 @@ public final class MainActivity extends Activity {
             screen = state.getInt("screen", LISTEN);
             backScreen = state.getInt("back", LISTEN);
             nowBackScreen = state.getInt("now_back", backScreen);
+            nowPage = Math.max(0, Math.min(2, state.getInt("now_page", 1)));
             nowLyrics = screen == NOW && state.getBoolean("now_lyrics");
             feedbackPreview=state.getString("feedback");
             eqImportSlot = state.getInt("eq_import_slot", bank);
@@ -236,6 +246,19 @@ public final class MainActivity extends Activity {
         library = MusicLibrary.get(this);
         libraryScreen = new LibraryScreen(this);
         studio = new StudioScreen(this);
+        effectsScreen = new EffectsScreen(this);
+        rleBridge = new RleBridge(new RleBridge.Host() {
+            @Override public android.content.Context context() { return MainActivity.this; }
+            @Override public int activeBank() { return bank; }
+            @Override public StudioBank bankSettings(int slot) { return studioSettings(slot); }
+            @Override public String bankTitle(int slot) { return bankLabel(slot); }
+            @Override public void saveRleEqPreset(int slotZeroBased, String label, JSONObject effects, boolean applyNow, String source) {
+                MainActivity.this.saveRleEqPreset(slotZeroBased, label, effects, applyNow, source);
+            }
+            @Override public void applyRleDirect(JSONObject effects, boolean headphone, String label) {
+                MainActivity.this.applyRleDirect(effects, headphone, label);
+            }
+        });
         signalCard = new SignalChainCard(this);
         lyrics = new LyricsScreen(this);
         metadataPanel = new MetadataPanel(this);
@@ -259,8 +282,16 @@ public final class MainActivity extends Activity {
         library.addListener(onLibraryChange);
         MetadataRepository.get(this).addAlbumCoverListener(onAlbumCoverChange);
         bound = bindService(PlaybackService.intent(this), connection, BIND_AUTO_CREATE);
+        rleBridge.syncState();
+        RleBridge.importFromIntent(this, getIntent());
         rebuild();
         if (state != null && state.getBoolean("reopen_settings")) main.post(this::settings);
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        RleBridge.importFromIntent(this, intent);
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -268,6 +299,7 @@ public final class MainActivity extends Activity {
         state.putInt("screen", screen);
         state.putInt("back", backScreen);
         state.putInt("now_back", nowBackScreen);
+        state.putInt("now_page", nowPage);
         state.putBoolean("now_lyrics", nowLyrics);
         state.putString("feedback", feedbackPreview);
         state.putInt("eq_import_slot", eqImportSlot);
@@ -330,6 +362,7 @@ public final class MainActivity extends Activity {
             service.removeListener(onPlaybackChange);
             service.endEqPreview();
         }
+        if (rleBridge != null) rleBridge.stop();
         if (bound) unbindService(connection);
         remoteViews.close();
         remoteController.close();
@@ -388,8 +421,13 @@ public final class MainActivity extends Activity {
             navigate(settingsOrigin);
             settingsNavigation = session;
             session.restore();
+        } else if (screen == LIBRARY && libraryScreen.navigateFolderBack()) {
+            return;
         } else if (screen == DETAIL && detailReturnsToNow) navigate(NOW);
-        else if (screen == NOW) exitNow();
+        else if (screen == NOW) {
+            if (!remoteMode() && nowPage != 1) selectNowPage(1);
+            else exitNow();
+        }
         else if (screen == DETAIL || screen == DEVICES) navigate(backScreen);
         else if (screen != LISTEN) navigate(LISTEN);
         else super.onBackPressed();
@@ -399,8 +437,10 @@ public final class MainActivity extends Activity {
         if (target != DEVICES) closeSettings();
         int previousScreen = screen;
         int previousColor = ui == null ? 0 : ui.bg;
-        if (target == NOW && previousScreen != NOW && !(previousScreen == DETAIL && detailReturnsToNow))
+        if (target == NOW && previousScreen != NOW && !(previousScreen == DETAIL && detailReturnsToNow)) {
             nowBackScreen = previousScreen;
+            nowPage = 1;
+        }
         if (target != NOW && (target != DETAIL || previousScreen != NOW)) nowLyrics = false;
         if (target == DETAIL && previousScreen != DETAIL) detailReturnsToNow = previousScreen == NOW;
         else if (target != DETAIL) detailReturnsToNow = false;
@@ -479,7 +519,7 @@ public final class MainActivity extends Activity {
         if (wide && !immersive) root.addView(navigation(true), shell.size(railWidthDp(), -1));
         LinearLayout frame = shell.stack();
         root.addView(frame, new LinearLayout.LayoutParams(0, -1, 1));
-        if (!immersive) frame.addView(header(), shell.size(-1, shellHeaderDp()));
+        if (!immersive || (screen == NOW && !remoteMode())) frame.addView(header(), shell.size(-1, shellHeaderDp()));
         content = ui.stack();
         content.setBackgroundColor(ui.bg);
         frame.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -491,6 +531,7 @@ public final class MainActivity extends Activity {
             case LISTEN: listen(); break;
             case LIBRARY: libraryScreen.render(content); break;
             case FAVORITES: libraryScreen.favorites(content); break;
+            case EFFECTS: effectsScreen.render(content); break;
             case STUDIO:
                 studio.render(content);
                 if (studioModeActive() && pageScroll != null && pageScroll.getChildAt(0) instanceof LinearLayout) {
@@ -591,12 +632,13 @@ public final class MainActivity extends Activity {
         }
         String title = switch (screen) {
             case FAVORITES -> UiStrings.t("我的最爱");
-            case LIBRARY -> remote ? UiStrings.t("电脑曲库") : UiStrings.t("音乐库");
+            case LIBRARY -> remote ? UiStrings.t("电脑曲库") : UiStrings.t("曲库");
+            case EFFECTS -> remote ? UiStrings.t("电脑调音台") : UiStrings.t("音效");
             case STUDIO -> remote ? UiStrings.t("电脑数字音乐台") : UiStrings.t("音乐台");
             case NOW -> remote ? UiStrings.t("电脑正在播放") : UiStrings.t("正在播放");
             case DETAIL -> libraryScreen.detailTitle();
             case DEVICES -> UiStrings.t("输出与设备");
-            default -> UiStrings.t("聆听");
+            default -> UiStrings.t("聆听室");
         };
         TextView caption = shell.oneLine(title, inner ? 17 : 22, shell.ink, true);
         if (remote) {
@@ -626,10 +668,13 @@ public final class MainActivity extends Activity {
             View modeStrip = studio.landscapeModeStrip(shell);
             if (modeStrip != null) {
                 row.addView(modeStrip, new LinearLayout.LayoutParams(-2, -2));
-                row.addView(new View(this), shell.weight());
+                row.addView(new View(this), new LinearLayout.LayoutParams(0, shell.dp(1), 1));
             } else {
                 row.addView(caption, shell.weight());
             }
+        } else if (screen == NOW && !remote) {
+            nowTabsHolder = buildNowHeaderTabs(shell);
+            row.addView(nowTabsHolder, new LinearLayout.LayoutParams(0, -2, 1));
         } else {
             row.addView(caption, shell.weight());
         }
@@ -648,6 +693,19 @@ public final class MainActivity extends Activity {
             View search = shell.iconButton("search", UiStrings.t("搜索音乐"), remote ? remoteViews::searchLibrary : libraryScreen::search);
             search.setTag("shell-search");
             row.addView(search, shell.size(control, control));
+        } else if (!remote && screen == NOW) {
+            View chainBtn = shell.iconButton("chain", UiStrings.t("信号链"), () -> selectNowPage(nowPage == 0 ? 1 : 0));
+            chainBtn.setTag("now-header-chain");
+            row.addView(chainBtn, shell.size(control, control));
+            if (deviceScreen != null) {
+                PlayerUi.Icon outBtn = (PlayerUi.Icon) shell.iconButton(deviceScreen.outputIconName(),
+                        deviceScreen.outputDescription(), deviceScreen::quickOutputSheet);
+                outBtn.setTag("now-header-output");
+                shellOutputButton = outBtn;
+                refreshOutputIndicator();
+                row.addView(outBtn, shell.size(control, control));
+            }
+            row.addView(shell.iconButton("more", UiStrings.t("更多"), this::nowOptions), shell.size(control, control));
         } else if (!remote && screen != DEVICES) {
             row.addView(shell.iconButton("more", UiStrings.t("更多"), this::nowOptions), shell.size(control, control));
         }
@@ -758,10 +816,18 @@ public final class MainActivity extends Activity {
     private void listen() {
         LinearLayout page = scroll(content);
         int pageWidth = Math.max(1, contentWidthDp() - 44);
-        LinearLayout recentArea = page, playlistArea = page;
         boolean paired = NowPlayingViewport.useColumns(wide, pageWidth);
         boolean large = paired && largeScreen();
-        int recentHeight = large ? NowPlayingViewport.largeRecentRowDp(contentHeightDp()) : 54;
+
+        LinearLayout console = ui.stack();
+        console.setTag("listen-room-controls");
+        renderListeningControls(console, paired || pageWidth >= 340);
+        if (paired) NowPlayingViewport.addWideContent(page, console, ui, pageWidth, -2);
+        else page.addView(console);
+        ui.gap(page, 14);
+
+        LinearLayout recentArea = page, playlistArea = page;
+        int recentHeight = large ? NowPlayingViewport.largeRecentRowDp(contentHeightDp()) : 56;
         if (paired) {
             LinearLayout row = ui.row();
             row.setGravity(Gravity.TOP);
@@ -769,16 +835,16 @@ public final class MainActivity extends Activity {
             recentArea = ui.stack();
             recentArea.setTag("listen-wide-recents");
             playlistArea = ui.stack();
-            row.addView(recentArea, new LinearLayout.LayoutParams(0, -2, 1.05f));
+            row.addView(recentArea, new LinearLayout.LayoutParams(0, -2, 1.15f));
             ui.gap(row, 22);
             row.addView(playlistArea, ui.weight());
             NowPlayingViewport.addWideContent(page, row, ui, pageWidth, -2);
         }
-        List<MusicLibrary.Track> recent = library.recent(large ? NowPlayingViewport.largeRecentLimit(contentHeightDp()) : 3);
+        List<MusicLibrary.Track> recent = library.recent(large ? NowPlayingViewport.largeRecentLimit(contentHeightDp()) : 6);
         listeningHeading(recentArea, UiStrings.t("最近播放"), recent.isEmpty() ? null : libraryScreen::showRecent, null, null);
-        if (recent.isEmpty()) hint(recentArea, UiStrings.t("暂无最近播放"));
+        if (recent.isEmpty()) hint(recentArea, UiStrings.t("暂无最近播放，可在曲库中选择本地或文件夹音乐开始聆听。"));
         else if (paired) for (MusicLibrary.Track track : recent) addWideRecent(recentArea, track, recentHeight);
-        else libraryScreen.tiles(recentArea, recent, 3, false, this::playAlbumFrom);
+        else libraryScreen.tiles(recentArea, recent, Math.min(6, recent.size()), false, this::playAlbumFrom);
 
         List<MusicLibrary.Playlist> playlists = library.playlists(5);
         listeningHeading(playlistArea, UiStrings.t("我的歌单"), playlists.size() > 4 ? libraryScreen::openPlaylists : null,
@@ -786,6 +852,42 @@ public final class MainActivity extends Activity {
                 paired ? (Math.min(pageWidth, NowPlayingViewport.MAX_WIDE_CONTENT_DP) - 22) / 2 : pageWidth);
         if (playlists.isEmpty()) hint(playlistArea, UiStrings.t("暂无歌单"));
         else for (int index = 0; index < Math.min(4, playlists.size()); index++) libraryScreen.playlistRow(playlistArea, playlists.get(index));
+    }
+
+    private void renderListeningControls(LinearLayout parent, boolean horizontal) {
+        LinearLayout row = horizontal ? ui.row() : ui.stack();
+        row.setGravity(Gravity.TOP);
+        String outIcon = deviceScreen != null ? deviceScreen.outputIconName() : "speaker";
+        String outVal = output();
+        String playWayVal = ListeningMode.playWayLabel(this);
+        String styleVal = ListeningMode.styleLabel(this);
+        addListenSettingCard(row, horizontal, "listen-card-output", outIcon, UiStrings.t("输出"), outVal,
+                () -> { if (deviceScreen != null) deviceScreen.quickOutputSheet(); });
+        ui.gap(row, 8);
+        addListenSettingCard(row, horizontal, "listen-card-playway", "studio", UiStrings.t("播放方式"), playWayVal,
+                () -> ListeningMode.choosePlayWay(this, this::applyListeningStyleChange));
+        ui.gap(row, 8);
+        addListenSettingCard(row, horizontal, "listen-card-style", "listen", UiStrings.t("听音风格"), styleVal,
+                () -> ListeningMode.chooseStyle(this, this::applyListeningStyleChange));
+        parent.addView(row);
+    }
+
+    private void addListenSettingCard(LinearLayout row, boolean horizontal, String tag, String iconName,
+                                      String label, String value, Runnable onClick) {
+        LinearLayout card = ui.stack();
+        card.setTag(tag);
+        card.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
+        card.setBackground(ui.box(ui.panel, 14, true));
+        LinearLayout head = ui.row();
+        head.addView(ui.icon(iconName, ui.accent), ui.size(16, 16));
+        ui.gap(head, 5);
+        head.addView(ui.oneLine(label, 11, ui.muted, true), ui.weight());
+        card.addView(head);
+        ui.gap(card, 6);
+        card.addView(ui.oneLine(value, 13, ui.ink, true));
+        ui.click(card, label + " · " + value, onClick);
+        if (horizontal) row.addView(card, new LinearLayout.LayoutParams(0, -2, 1));
+        else row.addView(card, ui.size(-1, -2));
     }
 
     private void addWideRecent(LinearLayout parent, MusicLibrary.Track track, int height) {
@@ -910,52 +1012,275 @@ public final class MainActivity extends Activity {
     }
 
     private boolean localActionPlaying(PlaybackService.State state) {
+        if (casting != null && casting.active()) return !casting.isPaused();
         MobileRtaNet.State transfer = phoneCastState();
-        return transfer != null ? transfer.phase != MobileRtaNet.Phase.PAUSED : state.playing;
+        return transfer != null ? transfer.phase != MobileRtaNet.Phase.PAUSED : state != null && state.playing;
     }
 
     private void nowPlaying() {
         PlaybackService.State state = playback();
-        MusicLibrary.Track track = current();
+        MusicLibrary.Track track = casting != null && casting.active() && casting.track() != null
+                ? casting.track() : current();
+        if (track == null) track = current();
+        lyrics.detachInline();
+
+        int pageWidthPx = Math.max(getResources().getDisplayMetrics().widthPixels - (wide ? shell.dp(railWidthDp()) : 0), shell.dp(280));
+        final int[] pageWidth = {pageWidthPx};
+
+        LinearLayout pagesRow = ui.row();
+        pagesRow.setLayoutParams(new android.widget.FrameLayout.LayoutParams(-2, -1));
+
+        LinearLayout leftPage = ui.stack();
+        leftPage.setTag("now-page-chain");
+        LinearLayout centerPage = ui.stack();
+        centerPage.setTag("now-page-player");
+        LinearLayout rightPage = ui.stack();
+        rightPage.setTag("now-page-lyrics");
+
+        buildNowLeftPage(leftPage, state, track);
+        buildNowCenterPage(centerPage, state, track);
+        buildNowRightPage(rightPage, track);
+
+        pagesRow.addView(leftPage, new LinearLayout.LayoutParams(pageWidth[0], -1));
+        pagesRow.addView(centerPage, new LinearLayout.LayoutParams(pageWidth[0], -1));
+        pagesRow.addView(rightPage, new LinearLayout.LayoutParams(pageWidth[0], -1));
+
+        int touchSlop = android.view.ViewConfiguration.get(this).getScaledTouchSlop();
+        nowPager = new android.widget.HorizontalScrollView(this) {
+            private float downX, downY;
+            private boolean horizontal;
+            @Override public boolean onInterceptTouchEvent(android.view.MotionEvent ev) {
+                switch (ev.getActionMasked()) {
+                    case android.view.MotionEvent.ACTION_DOWN -> {
+                        downX = ev.getX();
+                        downY = ev.getY();
+                        horizontal = false;
+                        super.onInterceptTouchEvent(ev);
+                        return false;
+                    }
+                    case android.view.MotionEvent.ACTION_MOVE -> {
+                        float dx = Math.abs(ev.getX() - downX);
+                        float dy = Math.abs(ev.getY() - downY);
+                        if (dx > touchSlop && dx > dy * 1.35f) horizontal = true;
+                        return horizontal || super.onInterceptTouchEvent(ev);
+                    }
+                }
+                return super.onInterceptTouchEvent(ev);
+            }
+            @Override public void fling(int velocityX) {
+                int target = nowPage;
+                if (velocityX > 450) target = Math.min(2, nowPage + 1);
+                else if (velocityX < -450) target = Math.max(0, nowPage - 1);
+                else {
+                    int w = Math.max(1, pageWidth[0]);
+                    target = Math.max(0, Math.min(2, (getScrollX() + w / 2) / w));
+                }
+                final int snapTarget = target;
+                post(() -> selectNowPage(snapTarget));
+            }
+            @Override public boolean onTouchEvent(android.view.MotionEvent ev) {
+                int action = ev.getActionMasked();
+                boolean handled = super.onTouchEvent(ev);
+                if (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL) {
+                    int w = Math.max(1, pageWidth[0]);
+                    int curScroll = getScrollX();
+                    int centerStart = nowPage * w;
+                    int delta = curScroll - centerStart;
+                    int target = Math.abs(delta) > w / 5
+                            ? (delta > 0 ? Math.min(2, nowPage + 1) : Math.max(0, nowPage - 1))
+                            : Math.max(0, Math.min(2, (curScroll + w / 2) / w));
+                    final int snapTarget = target;
+                    post(() -> selectNowPage(snapTarget));
+                }
+                return handled;
+            }
+        };
+        nowPager.setOnScrollChangeListener((v, sx, sy, osx, osy) -> {
+            int w = Math.max(1, pageWidth[0]);
+            int visual = Math.max(0, Math.min(2, (sx + w / 2) / w));
+            updateNowHeaderTabs(visual);
+        });
+        nowPager.setHorizontalScrollBarEnabled(false);
+        nowPager.setFillViewport(true);
+        nowPager.addView(pagesRow);
+        nowPager.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            int w = r - l;
+            if (w > 0 && w != pageWidth[0]) {
+                pageWidth[0] = w;
+                leftPage.setLayoutParams(new LinearLayout.LayoutParams(w, -1));
+                centerPage.setLayoutParams(new LinearLayout.LayoutParams(w, -1));
+                rightPage.setLayoutParams(new LinearLayout.LayoutParams(w, -1));
+                nowPager.post(() -> nowPager.scrollTo(nowPage * w, 0));
+            }
+        });
+        content.addView(nowPager, new LinearLayout.LayoutParams(-1, -1));
+        nowPager.post(() -> {
+            int w = nowPager.getWidth() > 0 ? nowPager.getWidth() : pageWidth[0];
+            nowPager.scrollTo(nowPage * w, 0);
+        });
+    }
+
+    private LinearLayout buildNowHeaderTabs(PlayerUi p) {
+        LinearLayout bar = p.row();
+        bar.setGravity(Gravity.CENTER);
+        String[] labels = {UiStrings.t("信号链·信息"), UiStrings.t("正在播放"), UiStrings.t("歌词")};
+        for (int i = 0; i < labels.length; i++) {
+            final int idx = i;
+            if (i > 0) p.gap(bar, 4);
+            TextView tab = p.pill(labels[i], nowPage == idx, () -> selectNowPage(idx));
+            tab.setTextSize(12);
+            tab.setPadding(p.dp(9), p.dp(4), p.dp(9), p.dp(4));
+            tab.setMinHeight(p.dp(30));
+            tab.setTag("now-tab-" + idx);
+            bar.addView(tab);
+        }
+        return bar;
+    }
+
+    void selectNowPage(int target) {
+        int clamped = Math.max(0, Math.min(2, target));
+        nowPage = clamped;
+        if (nowPager != null) {
+            int w = nowPager.getWidth();
+            if (w > 0) nowPager.smoothScrollTo(clamped * w, 0);
+        }
+        updateNowHeaderTabs(clamped);
+    }
+
+    private void updateNowHeaderTabs(int activeIndex) {
+        if (nowTabsHolder != null && shell != null) {
+            int tabIdx = 0;
+            for (int i = 0; i < nowTabsHolder.getChildCount(); i++) {
+                View child = nowTabsHolder.getChildAt(i);
+                if (child instanceof TextView tv) {
+                    boolean active = tabIdx++ == activeIndex;
+                    tv.setBackground(shell.box(active ? shell.accent : shell.field, 999, false));
+                    tv.setTextColor(active ? shell.onAccent : shell.copy);
+                    tv.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+                }
+            }
+        }
+    }
+
+    private void buildNowLeftPage(LinearLayout container, PlaybackService.State state, MusicLibrary.Track track) {
+        ScrollView sv = new ScrollView(this);
+        sv.setFillViewport(true);
+        sv.setVerticalScrollBarEnabled(false);
+        LinearLayout body = ui.stack();
+        int pad = ui.dp(wide ? 24 : 16);
+        body.setPadding(pad, ui.dp(10), pad, ui.dp(20));
+
+        // 1. Track Basic Info & 10-Category summary card
+        LinearLayout infoCard = ui.card();
+        LinearLayout head = ui.row();
+        head.addView(artwork(track, false), ui.size(56, 56));
+        ui.gap(head, 12);
+        LinearLayout titleCol = ui.stack();
+        titleCol.addView(ui.oneLine(track == null ? UiStrings.t("未选择曲目") : playbackDisplayTitle(track), 16, ui.ink, true));
+        titleCol.addView(ui.oneLine(track == null ? "" : credit(track), 12, ui.muted, false));
+        head.addView(titleCol, ui.weight());
+        if (track != null) {
+            infoCard.addView(head);
+            ui.gap(infoCard, 10);
+            ui.rule(infoCard);
+            ui.gap(infoCard, 8);
+            addBasicInfoRow(infoCard, UiStrings.t("音频规格"), format(track));
+            if (!track.album.isEmpty()) addBasicInfoRow(infoCard, UiStrings.t("专辑"), track.displayAlbum());
+            if (!track.sourceName.isEmpty()) addBasicInfoRow(infoCard, UiStrings.t("来源文件"), track.sourceName);
+            if (track.durationMs > 0) addBasicInfoRow(infoCard, UiStrings.t("时长"), time(track.durationMs));
+
+            TrackTaxonomyService.Result tax = TrackTaxonomyService.cached(this, track.id);
+            if (tax != null && !tax.isEmpty()) {
+                ui.gap(infoCard, 6);
+                ui.rule(infoCard);
+                ui.gap(infoCard, 6);
+                infoCard.addView(ui.label(UiStrings.t("AI 10 大类资料摘要"), 12, ui.accent, true));
+                for (TrackTaxonomyService.Slot slot : TrackTaxonomyService.SLOTS) {
+                    String val = tax.fields.getOrDefault(slot.label, "");
+                    if (!val.isEmpty()) addBasicInfoRow(infoCard, slot.label, val);
+                }
+            }
+            ui.gap(infoCard, 10);
+            infoCard.addView(ui.chip(UiStrings.t("曲目详情与 AI 10 大类补完"), true, () -> metadataPanel.track(track)),
+                    ui.size(-1, -2));
+        } else {
+            infoCard.addView(ui.label(UiStrings.t("开始播放后，这里会显示当前歌曲基础信息与实时信号链。"), 13, ui.muted, false));
+        }
+        body.addView(infoCard);
+        ui.gap(body, 12);
+
+        // 2. Live Signal Chain Card
+        SignalChainCard.renderInline(this, body, ui, state);
+
+        sv.addView(body, new ScrollView.LayoutParams(-1, -2));
+        container.addView(sv, new LinearLayout.LayoutParams(-1, -1));
+    }
+
+    private void addBasicInfoRow(LinearLayout parent, String label, String value) {
+        LinearLayout row = ui.row();
+        row.setPadding(0, ui.dp(3), 0, ui.dp(3));
+        row.addView(ui.label(label, 12, ui.muted, false), ui.size(72, -2));
+        row.addView(ui.label(value, 12, ui.ink, false), ui.weight());
+        parent.addView(row);
+    }
+
+    private void buildNowRightPage(LinearLayout container, MusicLibrary.Track track) {
+        LinearLayout bar = ui.row();
+        int pad = ui.dp(wide ? 22 : 16);
+        bar.setPadding(pad, ui.dp(6), pad, ui.dp(4));
+        if (track != null) {
+            TextView aiBtn = ui.pill(UiStrings.t("AI 翻译/音译"), false, () -> lyrics.aiMenu(track));
+            aiBtn.setTag("now-lyrics-ai-btn");
+            bar.addView(aiBtn);
+            ui.gap(bar, 6);
+            TextView sourceBtn = ui.pill(UiStrings.t("封面与歌词"), false, () -> CoverLyricsModal.show(this, track, 1));
+            bar.addView(sourceBtn);
+            ui.gap(bar, 6);
+        }
+        bar.addView(new View(this), new LinearLayout.LayoutParams(0, ui.dp(1), 1));
+        TextView cfgBtn = ui.pill(UiStrings.t("歌词设置"), false, lyrics::showGlobalSettings);
+        bar.addView(cfgBtn);
+        container.addView(bar, ui.size(-1, -2));
+        lyrics.embed(container, track);
+    }
+
+    private void buildNowCenterPage(LinearLayout container, PlaybackService.State state, MusicLibrary.Track track) {
         ImageView cover = artwork(track, false);
-        if (track != null) ui.click(cover, UiStrings.t("专辑封面 · 查看曲目资料"), () -> showTrackMetadata(track));
-        LinearLayout info = nowPlayingBody(cover);
+        if (track != null) {
+            ui.click(cover, UiStrings.t("封面与歌词 · 选择刮削封面或歌词"), () -> CoverLyricsModal.show(this, track));
+        }
+        LinearLayout info = nowPlayingBodyInto(container, cover);
         boolean sideBySide = NowPlayingViewport.usePlayerColumns(wide, contentWidthDp());
-        boolean inline = showingNowLyrics();
         boolean large = sideBySide && largeScreen();
         boolean expansive = expansiveNowPlaying();
         LinearLayout headline = ui.row();
-        int titleSize = inline ? (expansive ? 33 : large ? 27 : 20) : expansive ? 42 : large ? 34 : sideBySide ? 25 : 30;
+        int titleSize = expansive ? 42 : large ? 34 : sideBySide ? 25 : 30;
         TextView title = ui.label(track == null ? UiStrings.t("未在播放") : playbackDisplayTitle(track), titleSize, ui.ink, true);
-        title.setMaxLines(inline ? 1 : 2);
+        title.setMaxLines(2);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         headline.addView(title, ui.weight());
-        if (track != null && inline) {
-            View choose = ui.chip(UiStrings.t("换歌词"), false, lyrics::choose);
-            choose.setTag("now-change-lyrics");
-            choose.setMinimumHeight(ui.dp(48));
-            headline.addView(choose, ui.size(-2, -2));
-        } else if (track != null) {
+        if (track != null) {
             boolean favorite = library.isFavorite(track.id);
             PlayerUi.Icon heart = ui.icon(favorite ? "heartFill" : "heart", favorite ? 0xffea9e95 : ui.copy);
             ui.click(heart, favorite ? UiStrings.t("取消喜欢") : UiStrings.t("喜欢这首歌"), () -> library.toggleFavorite(track.id));
             heart.setTag("now-favorite");
             headline.addView(heart, ui.size(48, 48));
-            View playlist = ui.iconButton("playlistAdd", UiStrings.t("添加到歌单"), () -> libraryScreen.addToPlaylist(track));
+            MusicLibrary.Track finalTrack = track;
+            View playlist = ui.iconButton("playlistAdd", UiStrings.t("添加到歌单"), () -> libraryScreen.addToPlaylist(finalTrack));
             playlist.setTag("now-playlist");
             headline.addView(playlist, ui.size(48, 48));
         }
         info.addView(headline); ui.gap(info, 7);
         TextView subtitle = ui.oneLine(track == null ? UiStrings.t("从音乐库选择歌曲") : credit(track), expansive ? 20 : large ? 17 : 14, ui.muted, false);
-        if (track != null) ui.click(subtitle, UiStrings.t("查看专辑"), () -> libraryScreen.openAlbum(track));
-        info.addView(subtitle); ui.gap(info, inline ? 2 : 8);
-        if (inline) {
-            lyrics.embed(info, track);
-            addLocalNowActions(nowPlayingActionsBody(info));
-            return;
+        if (track != null) {
+            MusicLibrary.Track albumTrack = track;
+            ui.click(subtitle, UiStrings.t("查看专辑"), () -> libraryScreen.openAlbum(albumTrack));
         }
+        info.addView(subtitle); ui.gap(info, 8);
         TextView source = ui.label(track == null ? UiStrings.t("Android 系统音频") : format(track), large ? 14 : 12, ui.accent, false);
-        source.setTypeface(Typeface.MONOSPACE); ui.click(source, UiStrings.t("信号链"), this::signalChain); info.addView(source);
+        source.setTypeface(Typeface.MONOSPACE);
+        ui.click(source, UiStrings.t("信号链"), () -> selectNowPage(0));
+        info.addView(source);
         NowPlayingViewport.space(info, ui.dp(9), 1);
         seek = new SeekBar(this);
         seek.setMax(1000); seek.setContentDescription(UiStrings.t("播放进度")); seek.setEnabled(track != null);
@@ -972,7 +1297,7 @@ public final class MainActivity extends Activity {
             @Override public void onProgressChanged(SeekBar view, int value, boolean user) {
                 if (waveform != null) waveform.position(value);
                 PlaybackService.State actual = playback();
-                if (user && actual != null) {
+                if (user && (actual != null || (casting != null && casting.active()))) {
                     long position = playbackDuration(actual) * value / 1000;
                     if (clockPosition != null) clockPosition.setText(time(position));
                     if (!seeking && view.isFocused() && !view.isInTouchMode()) seekPlayback(position);
@@ -981,7 +1306,9 @@ public final class MainActivity extends Activity {
             @Override public void onStartTrackingTouch(SeekBar view) { seeking = true; }
             @Override public void onStopTrackingTouch(SeekBar view) {
                 PlaybackService.State actual = playback();
-                if (actual != null) seekPlayback(playbackDuration(actual) * view.getProgress() / 1000);
+                if (actual != null || (casting != null && casting.active())) {
+                    seekPlayback(playbackDuration(actual) * view.getProgress() / 1000);
+                }
                 seeking = false;
             }
         });
@@ -989,6 +1316,7 @@ public final class MainActivity extends Activity {
         clockPosition = ui.label("00:00", large ? 15 : 12, ui.muted, false); clockPosition.setTypeface(Typeface.MONOSPACE);
         clockDuration = ui.label("00:00", large ? 15 : 12, ui.muted, false); clockDuration.setTypeface(Typeface.MONOSPACE);
         clocks.addView(clockPosition, ui.weight()); clocks.addView(clockDuration); info.addView(clocks);
+
         LinearLayout actions = nowPlayingActionsBody(info);
         if (actions == info) NowPlayingViewport.space(info, ui.dp(5), .55f);
         else ui.rule(actions);
@@ -1006,21 +1334,71 @@ public final class MainActivity extends Activity {
         control(buttons, repeat == 2 ? "repeatOne" : "repeat", repeat == 0 ? UiStrings.t("循环关闭") : repeat == 1 ? UiStrings.t("列表循环") : UiStrings.t("单曲循环"),
                 repeat != 0, () -> { if (service != null) service.setRepeat((service.state().repeat + 1) % 3); });
         actions.addView(buttons);
-        nowStatus = ui.label("", large ? 14 : 12, ui.muted, false); nowStatus.setGravity(Gravity.CENTER); actions.addView(nowStatus);
-        if (actions == info) NowPlayingViewport.space(info, ui.dp(7), .8f);
-        else ui.gap(actions, 5);
-        ui.rule(actions);
-        addLocalNowActions(actions);
+        nowStatus = ui.label("", large ? 14 : 12, ui.muted, false);
+        nowStatus.setGravity(Gravity.CENTER);
+        actions.addView(nowStatus);
+        ui.gap(actions, 4);
+        TextView swipeHint = ui.label(UiStrings.t("← 右滑信号链与信息  ·  点击封面更换封面/歌词  ·  左滑歌词 →"), 11, ui.muted, false);
+        swipeHint.setGravity(Gravity.CENTER);
+        actions.addView(swipeHint);
+    }
+
+    private LinearLayout nowPlayingBodyInto(LinearLayout hostContainer, ImageView cover) {
+        cover.setId(NowPlayingViewport.COVER_VIEW_ID);
+        if (!NowPlayingViewport.usePlayerColumns(wide, contentWidthDp())) {
+            NowPlayingViewport viewport = new NowPlayingViewport(this, ui, cover);
+            pageScroll = viewport;
+            hostContainer.addView(viewport, ui.size(-1, -1));
+            NowPlayingViewport.space(viewport.body, ui.dp(10), 1.2f);
+            return viewport.body;
+        }
+        LinearLayout columns = ui.row();
+        boolean large = largeScreen();
+        columns.setTag("now-wide-columns");
+        int inset = large ? Math.min(48, Math.max(22, contentWidthDp() / 50)) : 12;
+        columns.setPaddingRelative(ui.dp(inset), 0, ui.dp(inset), 0);
+        hostContainer.addView(columns, ui.size(-1, -1));
+        FrameLayout jacket = new FrameLayout(this);
+        jacket.setTag("now-cover-column");
+        columns.addView(jacket, new LinearLayout.LayoutParams(0, -1, .46f));
+        FrameLayout artworkSpace = new FrameLayout(this);
+        artworkSpace.setTag("now-artwork-space");
+        jacket.addView(artworkSpace, new FrameLayout.LayoutParams(-1, -1));
+        FrameLayout.LayoutParams square = new FrameLayout.LayoutParams(ui.dp(120), ui.dp(120), Gravity.CENTER);
+        artworkSpace.addView(cover, square);
+        artworkSpace.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int size = NowPlayingViewport.wideCoverSize(right - left, bottom - top, ui.dp(large ? 14 : 8));
+            if (square.width != size || square.height != size) {
+                square.width = square.height = size;
+                cover.setLayoutParams(square);
+            }
+        });
+        LinearLayout pane = ui.stack();
+        columns.addView(pane, new LinearLayout.LayoutParams(0, -1, .54f));
+        NowPlayingViewport controls = new NowPlayingViewport(this, ui, null, large);
+        pageScroll = controls;
+        pane.addView(controls, new LinearLayout.LayoutParams(-1, 0, 1));
+        NowPlayingViewport.space(controls.body, ui.dp(3), .55f);
+        return controls.body;
+    }
+
+    void importLocalLyricsFor(MusicLibrary.Track track) {
+        if (lyrics != null && track != null) lyrics.pick(track);
+    }
+
+    void openLyricsAiFor(MusicLibrary.Track track) {
+        if (lyrics != null && track != null) {
+            if (screen == NOW && !remoteMode()) selectNowPage(2);
+            lyrics.aiMenu(track);
+        }
+    }
+
+    void reloadLyricsFor(String trackId) {
+        if (lyrics != null && trackId != null) lyrics.choiceChanged(trackId);
     }
 
     private void addLocalNowActions(LinearLayout actions) {
-        addNowActions(actions,
-                new NowAction("lyrics", UiStrings.t(showingNowLyrics() ? "收起歌词" : "歌词"), () -> {
-                    if (showingNowLyrics()) closeNowLyrics(); else showLyrics(current());
-                }),
-                new NowAction("repeat", "选段", () -> LoopEditor.show(this)),
-                new NowAction("chain", UiStrings.t("信号链"), this::signalChain),
-                new NowAction("cast", UiStrings.t("投放"), this::cast));
+        // Legacy bottom 4 buttons removed in favor of 3-screen swipe & top-right Signal Chain/Output buttons.
     }
 
     LinearLayout nowPlayingBody(ImageView cover) {
@@ -1195,23 +1573,31 @@ public final class MainActivity extends Activity {
         closeSettings();
         settingsNavigation = new SettingsNavigation(() -> settingsNavigation = null);
         PlayerSheet sheet = new PlayerSheet(this, UiStrings.t("设置"));
-        ListeningMode mode = ListeningMode.current(this);
-        sheet.option(UiStrings.t("聆听模式"), mode.label() + " · " + mode.describe(this), false, this::chooseListeningMode);
         sheet.option(UiStrings.t("屏幕方向"), screenDirectionLabel(preferences.getString(SCREEN_DIRECTION_KEY, "auto")), false,
                 this::screenDirectionSettings);
         if (remoteMode()) {
             sheet.option(UiStrings.t("电脑播放设置"), remoteViews.header(), false, remoteViews::playbackSettings);
-        } else {
-            sheet.option(UiStrings.t("输出与设备"), UiStrings.t("本机、外接 DAC 与网络播放器"), false, this::settingsDevices);
-            sheet.option(UiStrings.t("曲间衔接"), "", false, this::queueTransitions);
-            sheet.option("在线资料来源","逐项启停、排序，或仅用本机资料",false,()->new MetadataSources(this).show(this));
-            sheet.option(UiStrings.t("管理本机音乐库"), UiStrings.t("目录与音乐文件"), false, libraryScreen::manage);
         }
-        sheet.option("检查更新",BuildConfig.VERSION_NAME+" · 手动检查签名更新",false,()->UpdatePanel.show(this));
-        sheet.option("本地标签与备份","批量写回、导出备份与恢复",false,tagFiles::show);
-        sheet.option("诊断与反馈","只包含版本和播放规格 · 自行保存或分享",false,()->LocalFeedback.show(this));
+        sheet.option(UiStrings.t("AI 接入"), UiStrings.t("配置大模型 API 与曲目/歌词智能整理服务"), false,
+                () -> TagOrganizer.configureGlobal(this));
+        if (!remoteMode()) {
+            sheet.option(UiStrings.t("本地媒体位置设置"), UiStrings.t("管理本机音频文件夹、文件及重新扫描"), false,
+                    libraryScreen::manageLocalMedia);
+            sheet.option(UiStrings.t("流媒体设置"), UiStrings.t("Emby / Subsonic / Navidrome 在线音乐库"), false,
+                    libraryScreen::manageStreaming);
+            sheet.option(UiStrings.t("网盘设置"), UiStrings.t("百度网盘 / OpenList / SMB / WebDAV"), false,
+                    libraryScreen::manageCloudStorage);
+        }
         sheet.option(UiStrings.t("显示语言"), UiStrings.languageName(this), false, this::interfaceLanguage);
         sheet.option(UiStrings.t("主题"), light ? UiStrings.t("浅色") : UiStrings.t("深色"), false, this::themeSettings);
+        sheet.option(UiStrings.t("歌词设置"), UiStrings.t("桌面歌词、状态栏歌词与状态栏控件设置"), false,
+                lyrics::showGlobalSettings);
+        sheet.option(UiStrings.t("电池优化"), BatteryAndControls.batterySummary(this), false,
+                () -> BatteryAndControls.showBatterySettings(this));
+        sheet.option(UiStrings.t("线控开关"), BatteryAndControls.wireSummary(this), false,
+                () -> BatteryAndControls.showWireControlSettings(this));
+        sheet.option(UiStrings.t("检查更新"), BuildConfig.VERSION_NAME + UiStrings.t(" · 检查新版本"), false,
+                () -> UpdatePanel.show(this));
         sheet.present();
     }
 
@@ -1391,11 +1777,22 @@ public final class MainActivity extends Activity {
     }
 
     private void castStudioAudio(MusicLibrary.Track track, StudioBank config) {
-        if (track == null || !needsCastRender(config)) {
+        boolean allowUpsampling = DeviceScreen.isUpnpUpsamplingEnabled(this);
+        if (track == null || !allowUpsampling || !needsCastRender(config)) {
             castTrack(track);
             return;
         }
         export(track, config.dsdMode, true, config.forSource(track));
+    }
+
+    String castingRouteSummary() {
+        return casting != null && casting.active() ? casting.route() : "";
+    }
+
+    void stopUpnpCast() {
+        if (casting != null) casting.stop();
+        refreshOutputIndicator();
+        rebuild();
     }
 
     private static boolean needsCastRender(StudioBank settings) {
@@ -1484,7 +1881,8 @@ public final class MainActivity extends Activity {
             return;
         }
         if (request == LOCAL_COVER_IMAGE) {
-            localMediaChoices.coverFilePicked(code == RESULT_OK && data != null ? data.getData() : null);
+            Uri picked = code == RESULT_OK && data != null ? data.getData() : null;
+            if (!CoverLyricsModal.handleCoverPicked(picked)) localMediaChoices.coverFilePicked(picked);
             return;
         }
         if (request == RemotePlaybackViews.PICK_PEQ) {
@@ -1537,8 +1935,8 @@ public final class MainActivity extends Activity {
             acceptStudioFile(uri, data.getFlags(), request == STUDIO_DSD_FILE);
         } else if (request == TRANSFER && uri != null) remote.transfer(uri);
         else if (request == IR_IMPORT && uri != null) studio.importIr(uri);
-        else if (request == EQ_IMPORT && uri != null) studio.importEq(uri);
-        else if (request == HEADPHONE_IMPORT && uri != null) studio.importHeadphone(uri);
+        else if (request == EQ_IMPORT && uri != null) { studio.importEq(uri); refreshEffects(); }
+        else if (request == HEADPHONE_IMPORT && uri != null) effectsScreen.importHeadphone(uri);
     }
 
     void export(MusicLibrary.Track track) {
@@ -1865,6 +2263,7 @@ public final class MainActivity extends Activity {
                 int targetRate = task.dsf() ? exportedDsdRate(task.facts) : task.facts.getInt("outputRate");
                 if (!casting.loadRendered(target, task.track.title, task.dsf(), targetRate))
                     throw new java.io.IOException(casting.status());
+                casting.associateTrack(task.track);
                 task.file = null;
                 finishExport(task, UiStrings.f("已准备好 %1$s 投放文件", (task.dsf() ? "DSD" + task.dsdMultiple : rate(targetRate))));
                 castTrack(null);
@@ -2066,6 +2465,11 @@ public final class MainActivity extends Activity {
     }
 
     private void toggle() {
+        if (casting != null && casting.active()) {
+            if (casting.isPaused()) casting.resume();
+            else casting.pause();
+            return;
+        }
         if (phoneCastState() != null) { phoneCast.pauseOrResume(); return; }
         if (service == null) return;
         if (current() == null) {
@@ -2075,11 +2479,85 @@ public final class MainActivity extends Activity {
     }
 
     void selectBank(int slot) {
-        if (slot < 0 || slot > 3 || slot == bank) return;
+        if (slot < 0 || slot >= StudioScreen.BANKS.length || slot == bank) return;
         bank = slot;
         preferences.edit().putInt("bank", slot).apply();
         if (ListeningMode.current(this) == ListeningMode.CUSTOM) activateStudioBank();
         rebuild();
+    }
+
+    void enableStudioMode() {
+        ListeningMode.useStudio(this);
+        activateStudioBank();
+        rebuild();
+    }
+
+    void applyListeningStyleChange() {
+        if (ListeningMode.current(this) == ListeningMode.CUSTOM) {
+            activateStudioBank();
+        } else if (service != null) {
+            StudioBank config = listeningSettings();
+            service.applyProcessing(config.preset, config.multiplier, config.playbackEffects());
+        }
+        rebuild();
+    }
+
+    void saveListeningEffects(JSONObject updatedEffects) {
+        int slot = Math.max(0, Math.min(StudioScreen.BANKS.length - 1, bank));
+        StudioBank current = studioSettings(slot);
+        StudioBank updated = current.withPcm(current.multiplier, current.preset, updatedEffects);
+        updated.save(preferences, slot);
+        updated.saveActive(preferences, slot);
+        if (service != null) {
+            StudioBank live = listeningSettings();
+            service.applyProcessing(live.preset, live.multiplier, live.playbackEffects());
+        }
+        rebuild();
+    }
+
+    void saveRleEqPreset(int slotZeroBased, String label, JSONObject effects, boolean applyNow, String source) {
+        try {
+            EqSlots store = new EqSlots(this);
+            int slot = Math.max(0, Math.min(EqSlots.COUNT - 1, slotZeroBased));
+            store.save(slot, label, effects, source);
+            if (applyNow) {
+                StudioBank target = studioModeActive() ? studioSettings(bank) : listeningSettings();
+                JSONObject merged = store.load(slot, target.effects);
+                merged.put("eqSlotId", Integer.toString(slot + 1));
+                merged.put("eqSlotName", label);
+                if (studioModeActive()) saveImportedBank(bank, target.withPcm(target.multiplier, target.preset, merged));
+                else saveListeningEffects(merged);
+            } else {
+                refreshEffects();
+            }
+            toast(UiStrings.f("RLE 校准已保存到槽位 #%1$s · %2$s", slot + 1, label));
+        } catch (Exception e) {
+            toast(UiStrings.f("保存 RLE 预设失败：%1$s", String.valueOf(e.getMessage())));
+        }
+    }
+
+    void applyRleDirect(JSONObject effects, boolean headphone, String label) {
+        try {
+            StudioBank target = studioModeActive() ? studioSettings(bank) : listeningSettings();
+            JSONObject next = new JSONObject(target.effects.toString());
+            if (headphone) {
+                JSONObject hp = new JSONObject()
+                        .put("enabled", true)
+                        .put("name", label == null || label.isEmpty() ? UiStrings.t("RLE 耳机校准") : label)
+                        .put("eq", effects.optJSONArray("eq"))
+                        .put("eqPreampDb", effects.optDouble("eqPreampDb", 0));
+                next.put("headphoneEq", hp);
+            } else {
+                if (effects.has("eq")) next.put("eq", effects.get("eq"));
+                next.put("eqPreampDb", effects.optDouble("eqPreampDb", 0));
+                next.put("eqSlotName", label == null || label.isEmpty() ? UiStrings.t("RLE 实时校准") : label);
+            }
+            if (studioModeActive()) saveStudioBank(bank, target.withPcm(target.multiplier, target.preset, next));
+            else saveListeningEffects(next);
+            toast(UiStrings.f("已应用 %1$s", label == null || label.isEmpty() ? "RLE EQ" : label));
+        } catch (Exception e) {
+            toast(UiStrings.f("应用 RLE 参数失败：%1$s", String.valueOf(e.getMessage())));
+        }
     }
 
     private void activateStudioBank() {
@@ -2484,6 +2962,7 @@ public final class MainActivity extends Activity {
     boolean wide() { return wide; }
     boolean closed() { return closed; }
     boolean playing() {
+        if (casting != null && casting.active()) return !casting.isPaused();
         MobileRtaNet.State transfer = phoneCastState();
         if (transfer != null) return transfer.phase != MobileRtaNet.Phase.PAUSED;
         PlaybackService.State state = playback();
@@ -2566,11 +3045,16 @@ public final class MainActivity extends Activity {
         if (signalCard != null && signalCard.isOpen()) signalCard.update(s);
         if (deviceScreen != null && screen == DEVICES) deviceScreen.update(s);
         if (studio != null && screen == STUDIO) studio.updatePlaybackFacts(s);
-        if (lyrics != null) lyrics.sync(s == null ? null : s.track, playbackPosition(s));
-        if (s == null) return;
+        MusicLibrary.Track lyricTrack = casting != null && casting.active() && casting.track() != null
+                ? casting.track() : (s == null ? null : s.track);
+        if (lyrics != null) lyrics.sync(lyricTrack, playbackPosition(s));
+        if (s == null && (casting == null || !casting.active())) return;
         MobileRtaNet.State transfer = phoneCastState();
-        if (nowStatus != null) nowStatus.setText(transfer != null ? phoneCastFormat(transfer)
-                : s.error != null && !s.error.isEmpty() ? s.error : s.message);
+        if (nowStatus != null) {
+            nowStatus.setText(casting != null && casting.active() ? casting.route()
+                    : transfer != null ? phoneCastFormat(transfer)
+                    : s == null ? "" : s.error != null && !s.error.isEmpty() ? s.error : s.message);
+        }
         if (seek != null && !seeking) {
             long position = playbackPosition(s), duration = playbackDuration(s);
             seek.setProgress(duration <= 0 ? 0 : (int) Math.min(1000, 1000 * position / duration));
@@ -2579,26 +3063,32 @@ public final class MainActivity extends Activity {
     }
 
     private long playbackPosition(PlaybackService.State local) {
+        if (casting != null && casting.active()) return casting.positionMs();
         MobileRtaNet.State transfer = phoneCastState();
         return transfer != null && transfer.rate > 0 ? transfer.positionMs() : local == null ? 0 : local.positionMs;
     }
 
     long playbackDuration(PlaybackService.State local) {
+        if (casting != null && casting.active() && casting.durationMs() > 0) return casting.durationMs();
         MobileRtaNet.State transfer = phoneCastState();
         return transfer != null && transfer.durationMs() > 0 ? transfer.durationMs() : local == null ? 0 : local.durationMs;
     }
 
     private void seekPlayback(long position) {
-        if (phoneCastState() != null) phoneCast.seek(position);
+        if (casting != null && casting.active()) casting.seekTo(position);
+        else if (phoneCastState() != null) phoneCast.seek(position);
         else if (service != null) service.seekTo(position);
     }
 
     void syncLyrics() {
         PlaybackService.State state = playback();
-        lyrics.sync(state == null ? null : state.track, playbackPosition(state));
+        MusicLibrary.Track lyricTrack = casting != null && casting.active() && casting.track() != null
+                ? casting.track() : (state == null ? null : state.track);
+        lyrics.sync(lyricTrack, playbackPosition(state));
     }
 
     long lyricPosition() {
+        if (casting != null && casting.active()) return casting.positionMs();
         MobileRtaNet.State transfer = phoneCastState();
         return transfer != null && transfer.rate > 0 ? transfer.positionMs() : service == null ? 0 : service.position();
     }
@@ -2607,7 +3097,12 @@ public final class MainActivity extends Activity {
     boolean onNowPage() { return screen == NOW; }
 
     void toggleNowLyrics() {
-        if (screen != NOW || !wide) return;
+        if (screen != NOW) return;
+        if (!remoteMode()) {
+            selectNowPage(nowPage == 2 ? 1 : 2);
+            return;
+        }
+        if (!wide) return;
         if (showingNowLyrics()) { closeNowLyrics(); return; }
         nowLyrics = true;
         rebuild();
@@ -2619,17 +3114,22 @@ public final class MainActivity extends Activity {
     }
 
     void showLyrics(MusicLibrary.Track track) {
-        MusicLibrary.Track playing = current();
-        if (screen == NOW && wide && track != null && playing != null && track.id.equals(playing.id)) {
+        MusicLibrary.Track playing = casting != null && casting.active() && casting.track() != null
+                ? casting.track() : current();
+        if (screen == NOW && !remoteMode() && track != null && playing != null && track.id.equals(playing.id)) {
+            selectNowPage(2);
+        } else if (screen == NOW && wide && track != null && playing != null && track.id.equals(playing.id)) {
             if (!showingNowLyrics()) toggleNowLyrics();
         } else lyrics.show(track);
     }
     void seekLyric(MusicLibrary.Track track, long timeMs) {
-        MusicLibrary.Track active = current();
+        MusicLibrary.Track active = casting != null && casting.active() && casting.track() != null
+                ? casting.track() : current();
         if (active != null && active.id.equals(track.id)) seekPlayback(timeMs);
     }
 
     String output() {
+        if (casting != null && casting.active()) return casting.route();
         if (phoneCastState() != null) return phoneCastFormat(phoneCastState());
         if (service != null && service.usbExclusiveRequested())
             return UiStrings.f("%1$s · USB 独占", service.usbExclusiveLabel());

@@ -2,7 +2,7 @@
 
 RLPlayer 是一款面向 Android 手机、掌机和电视的音乐播放器。你可以把本地文件、网盘和家里的音乐服务器放进同一套曲库，用手机直接听，也可以接 USB DAC（外置解码器）按音源规格播放。安卓版与 Windows 版采用 **GPL-3.0-or-later** 开源协议。[许可证](LICENSE) · [Windows 版](https://github.com/okhuoyanyan/RLPlayer2)
 
-**当前开发预览版为 0.8.10-dev（构建 71）**，适用于 **Android 8.0 及以上、64 位 ARM（arm64-v8a）** 的设备。[下载手机安装包](https://github.com/okhuoyanyan/RLPlayer-Android/releases/download/v0.8.10-dev-build71/RLPlayer-Android-0.8.10-dev-build71-debug.apk) · [本版发布说明](https://github.com/okhuoyanyan/RLPlayer-Android/releases/tag/v0.8.10-dev-build71) · [全部版本](https://github.com/okhuoyanyan/RLPlayer-Android/releases)
+**当前版本为 0.8.11（构建 72）**，适用于 **Android 8.0 及以上、64 位 ARM（arm64-v8a）** 的设备。[下载手机安装包](https://github.com/okhuoyanyan/RLPlayer-Android/releases/download/v0.8.11-build72/RLPlayer-Android-0.8.11-build72-debug.apk) · [本版发布说明](https://github.com/okhuoyanyan/RLPlayer-Android/releases/tag/v0.8.11-build72) · [全部版本](https://github.com/okhuoyanyan/RLPlayer-Android/releases)
 
 ## 安装与第一次播放
 

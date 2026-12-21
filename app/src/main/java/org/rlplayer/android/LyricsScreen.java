@@ -51,8 +51,10 @@ final class LyricsScreen {
     private LocalLyrics convertedDocument;
     private int readingMode;
     private java.util.Map<String,String> readings=java.util.Collections.emptyMap();
-    private java.util.concurrent.Future<?> conversion;
-    private long conversionRevision;
+    private java.util.Map<String,String> aiLines=java.util.Collections.emptyMap();
+    private String aiTaskTag = "none";
+    private java.util.concurrent.Future<?> conversion, aiJob;
+    private long conversionRevision, aiRevision;
     private MetadataRepository.Request lookup;
     private boolean saved, busy, searching, following;
     private int active = -1, revision;
@@ -64,7 +66,7 @@ final class LyricsScreen {
     private PlayerUi palette;
 
     LyricsScreen(MainActivity activity) { this.activity = activity; }
-    void close() { if(conversion!=null)conversion.cancel(true); dismissCurrentDialog(); detachInline(); if (lookup != null) lookup.cancel(); disk.shutdown(); }
+    void close() { if(conversion!=null)conversion.cancel(true); if(aiJob!=null)aiJob.cancel(true); dismissCurrentDialog(); detachInline(); if (lookup != null) lookup.cancel(); disk.shutdown(); }
     private boolean open() { return dialog != null || inline != null; }
     boolean followsPlayback() { return open() && document != null && document.timed; }
     boolean currentDialog() { return dialog != null && dialog.isShowing() && following; }
@@ -350,12 +352,115 @@ final class LyricsScreen {
         MusicLibrary.Track track = opened;
         if (document == null && !searching && !busy) pane.option(UiStrings.t("重试"), "", false, this::search);
         pane.option(UiStrings.t("导入本机歌词"), "", false, () -> pick(track));
-        pane.option("读音与繁简",LyricReading.LABELS[LyricReading.mode(activity,track.id)],false,()->reading(track));
-        pane.option(UiStrings.t("歌词字号与同步"), "", false, () -> adjust(track));
-        pane.option(UiStrings.t("选择封面"), "", false, () -> activity.chooseLocalCover(track,
-                () -> open() && opened == track));
-        pane.option(UiStrings.t("桌面与通知歌词"), UiStrings.t("悬浮歌词、贴顶歌词与系统播放卡片"), false, this::surfaces);
+        pane.option(UiStrings.t("AI 歌词翻译与音译"), aiMenuSummary(track), false, () -> aiMenu(track));
+        pane.option(UiStrings.t("显示样式与双语切分"), styleSummary(), false, () -> displayStyleSheet(track));
+        pane.option("读音与繁简 (离线)",LyricReading.LABELS[LyricReading.mode(activity,track.id)],false,()->reading(track));
+        pane.option(UiStrings.t("歌词字号与时间偏移"), "", false, () -> adjust(track));
+        pane.option(UiStrings.t("封面与歌词"), "", false, () -> CoverLyricsModal.show(activity, track));
+        pane.option(UiStrings.t("桌面、状态栏与通知歌词"), UiStrings.t("悬浮歌词、状态栏单行歌词与控件设置"), false, this::surfaces);
         pane.present();
+    }
+
+    void showGlobalSettings() {
+        surfaces();
+    }
+
+    private String styleSummary() {
+        boolean single = LyricTuning.displayMode(activity) == LyricTuning.MODE_SINGLE_LINE;
+        boolean bi = LyricTuning.bilingualSplit(activity);
+        return (single ? UiStrings.t("单行焦点") : UiStrings.t("多行瀑布流"))
+                + (bi ? UiStrings.t(" · 双语分离") : UiStrings.t(" · 整行合并"));
+    }
+
+    private String aiMenuSummary(MusicLibrary.Track track) {
+        AiLyricsService.Task t = AiLyricsService.Task.fromTag(LyricTuning.aiTask(activity, track == null ? "" : track.id));
+        return t == AiLyricsService.Task.NONE ? UiStrings.t("翻译 / 音译 / 假名 / 繁体") : UiStrings.t(t.label);
+    }
+
+    private void displayStyleSheet(MusicLibrary.Track track) {
+        PlayerSheet sheet = new PlayerSheet(activity, UiStrings.t("歌词排版样式"));
+        int mode = LyricTuning.displayMode(activity);
+        boolean bi = LyricTuning.bilingualSplit(activity);
+        sheet.choice(UiStrings.t("多行瀑布流（推荐）"), UiStrings.t("上下滚动展示全部上下文歌词"),
+                mode == LyricTuning.MODE_WATERFALL, () -> {
+                    LyricTuning.setDisplayMode(activity, LyricTuning.MODE_WATERFALL);
+                    renderLines();
+                });
+        sheet.choice(UiStrings.t("单行高对比焦点"), UiStrings.t("突出高亮当前句，淡化上下邻句"),
+                mode == LyricTuning.MODE_SINGLE_LINE, () -> {
+                    LyricTuning.setDisplayMode(activity, LyricTuning.MODE_SINGLE_LINE);
+                    renderLines();
+                });
+        sheet.option(UiStrings.t("双语歌词自动拆行"), bi ? UiStrings.t("已开启 · 按「// / 换行」分离主副句") : UiStrings.t("已关闭 · 保持单段显示"),
+                bi, () -> {
+                    LyricTuning.setBilingualSplit(activity, !bi);
+                    renderLines();
+                });
+        if (track != null) {
+            sheet.option(UiStrings.t("调整字号与本曲时间偏移"), UiStrings.f("字号 %1$s%%", LyricTuning.scale(activity)),
+                    false, () -> adjust(track));
+        }
+        sheet.present();
+    }
+
+    void aiMenu(MusicLibrary.Track track) {
+        if (track == null) return;
+        PlayerSheet sheet = new PlayerSheet(activity, UiStrings.t("AI 歌词翻译与音译"));
+        String activeTag = LyricTuning.aiTask(activity, track.id);
+        for (AiLyricsService.Task task : AiLyricsService.Task.values()) {
+            boolean active = task.tag.equals(activeTag);
+            String desc = switch (task) {
+                case NONE -> UiStrings.t("仅显示原始歌词或本地双语");
+                case TRANSLATE -> UiStrings.t("由 AI 逐行翻译成中文，自动按行号对齐缓存");
+                case TRANSLITERATE -> UiStrings.t("转为拼音 / 罗马字 (Hepburn) / 拉丁字母");
+                case FURIGANA -> UiStrings.t("为日语汉字行内标注平假名读音");
+                case TRAD_CHINESE -> UiStrings.t("按词义高精度转换为繁体中文");
+            };
+            sheet.choice(UiStrings.t(task.label), desc, active, () -> {
+                LyricTuning.setAiTask(activity, track.id, task.tag);
+                if (task == AiLyricsService.Task.NONE) {
+                    aiLines = java.util.Collections.emptyMap();
+                    aiTaskTag = "none";
+                    renderLines();
+                    reloadSurface(track.id);
+                    return;
+                }
+                triggerAiLyrics(track, task);
+            });
+        }
+        sheet.option(UiStrings.t("配置 AI 接入服务"), UiStrings.t("填写 HTTPS Chat Completions 地址与密钥"), false,
+                () -> TagOrganizer.configureGlobal(activity));
+        sheet.present();
+    }
+
+    private void triggerAiLyrics(MusicLibrary.Track track, AiLyricsService.Task task) {
+        if (document == null || document.lines.isEmpty()) {
+            activity.toast(UiStrings.t("当前歌曲暂无歌词，无法执行 AI 处理"));
+            return;
+        }
+        if (aiJob != null) aiJob.cancel(true);
+        long rev = ++aiRevision;
+        java.util.ArrayList<String> lines = new java.util.ArrayList<>(document.lines.size());
+        for (LocalLyrics.Line l : document.lines) lines.add(l.text);
+        aiTaskTag = task.tag;
+        activity.toast(UiStrings.f("正在执行：%1$s…", UiStrings.t(task.label)));
+        aiJob = disk.submit(() -> {
+            try {
+                java.util.Map<String, String> mapped = AiLyricsService.generate(activity, track.id, lines, task, "zh");
+                main.post(() -> {
+                    if (rev != aiRevision || activity.closed()) return;
+                    aiLines = mapped;
+                    renderLines();
+                    reloadSurface(track.id);
+                    activity.toast(UiStrings.f("%1$s完成（已缓存）", UiStrings.t(task.label)));
+                });
+            } catch (Exception e) {
+                main.post(() -> {
+                    if (rev != aiRevision || activity.closed()) return;
+                    activity.toast(UiStrings.f("AI 歌词失败：%1$s", String.valueOf(e.getMessage())));
+                });
+            }
+        });
     }
 
     void reading(MusicLibrary.Track track) {
@@ -421,28 +526,63 @@ final class LyricsScreen {
 
     private void surfaces() {
         SharedPreferences prefs = PlaybackLyrics.preferences(activity);
-        PlayerSheet pane = new PlayerSheet(activity, UiStrings.t("桌面与通知歌词"));
+        PlayerSheet pane = new PlayerSheet(activity, UiStrings.t("歌词、桌面歌词与状态栏设置"));
         String mode = prefs.getString(PlaybackLyrics.MODE, PlaybackLyrics.OFF);
         boolean overlayAllowed = Settings.canDrawOverlays(activity);
         boolean notify = prefs.getBoolean(PlaybackLyrics.NOTIFICATION, false);
         boolean canNotify = PlaybackLyrics.canNotify(activity);
-        pane.option(UiStrings.t("关闭屏幕歌词"), UiStrings.t("隐藏悬浮与贴顶歌词"), PlaybackLyrics.OFF.equals(mode),
-                () -> prefs.edit().putString(PlaybackLyrics.MODE, PlaybackLyrics.OFF).apply());
-        pane.option(UiStrings.t("桌面悬浮歌词"), overlayAllowed ? UiStrings.t("可拖动，点关闭可随时隐藏") : UiStrings.t("需允许显示在其他应用上方"),
-                overlayAllowed && PlaybackLyrics.FLOAT.equals(mode), () -> selectOverlay(prefs, PlaybackLyrics.FLOAT));
-        pane.option(UiStrings.t("贴顶歌词"), overlayAllowed ? UiStrings.t("单行显示在系统状态栏下方，避开摄像头")
-                : UiStrings.t("需允许显示在其他应用上方，不占用系统时钟位置"),
-                overlayAllowed && PlaybackLyrics.TOP.equals(mode), () -> selectOverlay(prefs, PlaybackLyrics.TOP));
-        pane.option(notify ? UiStrings.t("关闭通知栏歌词") : UiStrings.t("开启通知栏歌词"),
-                UiStrings.t("可展开查看当前句，锁屏是否可见由系统设置决定"), notify && canNotify,
-                () -> selectNotification(prefs, notify, canNotify));
         boolean media = prefs.getBoolean(PlaybackLyrics.MEDIA_CARD, false);
-        pane.option(UiStrings.t("系统播放卡片歌词"), media ? UiStrings.t("已开启 · 在支持此副标题的系统播放卡片显示")
-                        : UiStrings.t("在系统播放卡片的副行显示 · 无需额外通知授权"),
-                media, () -> prefs.edit().putBoolean(PlaybackLyrics.MEDIA_CARD, !media).apply());
-        if (notify && !canNotify) pane.option(UiStrings.t("允许歌词通知"), UiStrings.t("系统尚未允许显示这项通知"), false,
+
+        pane.option(UiStrings.t("歌词排版与双语样式"), styleSummary(), false, () -> displayStyleSheet(opened));
+        pane.option(UiStrings.t("全局歌词字号与同步"), UiStrings.f("当前字号 %1$s%%", LyricTuning.scale(activity)), false,
+                () -> {
+                    MusicLibrary.Track t = opened != null ? opened : activity.current();
+                    if (t != null) adjust(t);
+                    else adjustFontOnly();
+                });
+        pane.option(UiStrings.t("关闭桌面/贴顶歌词"), UiStrings.t("仅在应用内播放页显示歌词"), PlaybackLyrics.OFF.equals(mode),
+                () -> { prefs.edit().putString(PlaybackLyrics.MODE, PlaybackLyrics.OFF).apply(); pane.dismiss(); surfaces(); });
+        pane.option(UiStrings.t("桌面悬浮歌词"), overlayAllowed ? UiStrings.t("全屏跨应用悬浮，支持自由拖动与一键隐藏") : UiStrings.t("需允许「显示在其他应用上方」悬浮权限"),
+                overlayAllowed && PlaybackLyrics.FLOAT.equals(mode), () -> selectOverlay(prefs, PlaybackLyrics.FLOAT));
+        pane.option(UiStrings.t("状态栏贴顶歌词"), overlayAllowed ? UiStrings.t("单行贴合顶部状态栏，自动避让挖孔与时钟")
+                : UiStrings.t("需允许「显示在其他应用上方」权限"),
+                overlayAllowed && PlaybackLyrics.TOP.equals(mode), () -> selectOverlay(prefs, PlaybackLyrics.TOP));
+        pane.option(notify ? UiStrings.t("通知栏歌词与状态栏独立控件：已开启") : UiStrings.t("开启通知栏歌词与状态栏控件"),
+                UiStrings.t("在系统状态栏/下拉通知展示同步歌词、封面及切歌控件"), notify && canNotify,
+                () -> selectNotification(prefs, notify, canNotify));
+        pane.option(UiStrings.t("系统媒体卡片同步歌词副行"), media ? UiStrings.t("已开启 · 状态栏媒体卡片显示当前歌词句")
+                        : UiStrings.t("在状态栏音乐控件的副标题行显示实时歌词"),
+                media, () -> { prefs.edit().putBoolean(PlaybackLyrics.MEDIA_CARD, !media).apply(); pane.dismiss(); surfaces(); });
+        if (notify && !canNotify) pane.option(UiStrings.t("授权通知显示权限"), UiStrings.t("点击跳转到系统通知授权页"), false,
                 () -> selectNotification(prefs, false, false));
         pane.present();
+    }
+
+    private void adjustFontOnly() {
+        PlayerUi ui = activity.ui();
+        LinearLayout body = ui.stack();
+        TextView font = ui.label("", 16, ui.ink, true);
+        body.addView(font);
+        android.widget.SeekBar scale = new android.widget.SeekBar(activity);
+        scale.setMax(20);
+        scale.setProgress((LyricTuning.scale(activity) - 70) / 5);
+        font.setText(UiStrings.t("全部歌词字号") + " · " + LyricTuning.scale(activity) + "%");
+        scale.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(android.widget.SeekBar b, int n, boolean u) {
+                int pct = 70 + 5 * n;
+                font.setText(UiStrings.t("全部歌词字号") + " · " + pct + "%");
+                font.setTextSize(16 * pct / 100f);
+            }
+            @Override public void onStartTrackingTouch(android.widget.SeekBar b) {}
+            @Override public void onStopTrackingTouch(android.widget.SeekBar b) {}
+        });
+        body.addView(scale, ui.size(-1, 48));
+        activity.dialog().setTitle(UiStrings.t("全局歌词字号")).setView(body)
+                .setNegativeButton(UiStrings.t("取消"), null)
+                .setPositiveButton(UiStrings.t("保存"), (d, w) -> {
+                    LyricTuning.setScale(activity, 70 + 5 * scale.getProgress());
+                    if (activity.outputService() != null) activity.outputService().refreshLyricStyle();
+                }).show();
     }
 
     private void selectOverlay(SharedPreferences prefs, String mode) {
@@ -545,7 +685,7 @@ final class LyricsScreen {
         displayResult(result, "");
     }
 
-    private void pick(MusicLibrary.Track track) {
+    void pick(MusicLibrary.Track track) {
         if (busy) return;
         pending = track;
         Intent open = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
@@ -647,6 +787,7 @@ final class LyricsScreen {
         PlayerUi ui = palette;
         LocalLyrics value = document;
         prepareReading(value);
+        prepareAiLines(value);
         boolean present = value != null && !value.lines.isEmpty();
         active = -1;
         activeWord = null;
@@ -757,12 +898,54 @@ final class LyricsScreen {
         if (visible instanceof TextView line) styleLine(line, document.lines.get(index), index, palette, inline != null, true);
     }
 
+    private void prepareAiLines(LocalLyrics value) {
+        if (opened == null || value == null) {
+            aiLines = java.util.Collections.emptyMap();
+            return;
+        }
+        String tag = LyricTuning.aiTask(activity, opened.id);
+        AiLyricsService.Task task = AiLyricsService.Task.fromTag(tag);
+        if (task == AiLyricsService.Task.NONE) {
+            aiTaskTag = "none";
+            aiLines = java.util.Collections.emptyMap();
+            return;
+        }
+        java.util.Map<String, String> hit = AiLyricsService.cached(activity, opened.id, task, "zh");
+        if (!hit.isEmpty()) {
+            aiTaskTag = tag;
+            aiLines = hit;
+        } else {
+            aiTaskTag = "none";
+            aiLines = java.util.Collections.emptyMap();
+        }
+    }
+
     private void styleLine(TextView row, LocalLyrics.Line line, int index, PlayerUi ui, boolean embedded, boolean live) {
         boolean highlight = live && index == active;
-        LyricsFollow.text(row, line, highlight ? activeWord : null, ui.accent);
-        LyricReading.append(row,line.text,readings.get(line.text));
-        row.setTextSize(LyricTuning.size(activity, embedded ? ui.textSp(highlight ? 22 : 17) : highlight ? 25 : 20));
+        boolean singleMode = LyricTuning.displayMode(activity) == LyricTuning.MODE_SINGLE_LINE;
+        String aiTranslated = aiLines.get(line.text == null ? "" : line.text.trim());
+        String offlineReading = readings.get(line.text);
+        if (aiTranslated != null && !aiTranslated.isEmpty() && !aiTranslated.equals(line.text.trim())) {
+            String primary = LyricTuning.bilingualSplit(activity)
+                    ? AiLyricsService.splitBilingualLine(line.text).first : line.text;
+            row.setText(primary + "\n" + aiTranslated);
+        } else if (LyricTuning.bilingualSplit(activity)) {
+            android.util.Pair<String, String> split = AiLyricsService.splitBilingualLine(line.text);
+            if (!split.second.isEmpty()) {
+                row.setText(split.first + "\n" + split.second);
+            } else {
+                LyricsFollow.text(row, line, highlight ? activeWord : null, ui.accent);
+                LyricReading.append(row, line.text, offlineReading);
+            }
+        } else {
+            LyricsFollow.text(row, line, highlight ? activeWord : null, ui.accent);
+            LyricReading.append(row, line.text, offlineReading);
+        }
+        row.setTextSize(LyricTuning.size(activity, embedded
+                ? ui.textSp(highlight ? (singleMode ? 25 : 22) : (singleMode ? 14 : 17))
+                : highlight ? (singleMode ? 27 : 25) : (singleMode ? 15 : 20)));
         row.setTextColor(highlight ? (line.words.isEmpty() ? ui.accent : ui.ink) : ui.copy);
+        row.setAlpha(singleMode && live && active >= 0 ? (highlight ? 1f : Math.abs(index - active) <= 1 ? 0.35f : 0.14f) : 1f);
         row.setTypeface(highlight ? ACTIVE_LINE_FONT : Typeface.DEFAULT);
         row.setSelected(highlight);
         row.setContentDescription(highlight ? UiStrings.f("当前歌词 · %1$s", line.text) : null);

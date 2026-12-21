@@ -156,12 +156,44 @@ public final class PlayerUi {
     public TextView chip(String value, boolean active, Runnable action) {
         TextView result = label(value, 13, active ? onAccent : copy, active);
         result.setGravity(Gravity.CENTER);
-        result.setMinHeight(dp(largeScreen() ? 49 : 38));
-        result.setPadding(dp(12), dp(7), dp(12), dp(7));
-        result.setBackground(box(active ? accent : field, 8, !active));
+        result.setMinHeight(dp(largeScreen() ? 49 : 40));
+        result.setPadding(dp(14), dp(8), dp(14), dp(8));
+        result.setBackground(box(active ? accent : field, 10, !active));
         result.setSelected(active);
-        click(result, null, action);
+        if (action != null) click(result, null, action);
         return result;
+    }
+
+    public TextView pill(String value, boolean active, Runnable action) {
+        TextView result = label(value, 12, active ? onAccent : copy, active);
+        result.setGravity(Gravity.CENTER);
+        result.setMinHeight(dp(largeScreen() ? 42 : 34));
+        result.setPadding(dp(12), dp(5), dp(12), dp(5));
+        result.setBackground(box(active ? accent : field, 20, !active));
+        result.setSelected(active);
+        if (action != null) click(result, null, action);
+        return result;
+    }
+
+    public TextView badge(String value, boolean highlight) {
+        TextView view = label(value, 11, highlight ? accent : muted, highlight);
+        view.setPadding(dp(8), dp(3), dp(8), dp(3));
+        view.setBackground(box(highlight ? tint : raised, 8, false));
+        return view;
+    }
+
+    public LinearLayout card() {
+        LinearLayout box = stack();
+        box.setPadding(dp(16), dp(14), dp(16), dp(14));
+        box.setBackground(box(panel, 14, true));
+        return box;
+    }
+
+    public LinearLayout softCard() {
+        LinearLayout box = stack();
+        box.setPadding(dp(16), dp(14), dp(16), dp(14));
+        box.setBackground(box(tint, 14, false));
+        return box;
     }
 
     Icon icon(String name, int color) { return new Icon(context, name, color); }
@@ -272,6 +304,31 @@ public final class PlayerUi {
                     paint.setStyle(Paint.Style.FILL); for (int x = 5; x <= 19; x += 7) canvas.drawCircle(x,12,1.5f,paint);
                     break;
                 case "plus": path(canvas,3,12,21,12); path(canvas,12,3,12,21); break;
+                case "eq":
+                    path(canvas,5,4,5,20); path(canvas,12,4,12,20); path(canvas,19,4,19,20);
+                    paint.setStyle(Paint.Style.FILL);
+                    canvas.drawCircle(5,9,2.2f,paint);
+                    canvas.drawCircle(12,15,2.2f,paint);
+                    canvas.drawCircle(19,8,2.2f,paint);
+                    paint.setStyle(Paint.Style.STROKE);
+                    break;
+                case "info":
+                    canvas.drawCircle(12,12,9,paint);
+                    path(canvas,12,11,12,17);
+                    paint.setStyle(Paint.Style.FILL);
+                    canvas.drawCircle(12,7.5f,1.1f,paint);
+                    paint.setStyle(Paint.Style.STROKE);
+                    break;
+                case "battery":
+                    rect(canvas,3,6,19,18);
+                    path(canvas,21,10,21,14);
+                    path(canvas,11,9,9,12,13,12,11,15);
+                    break;
+                case "headset":
+                    canvas.drawArc(4,3,20,19,180,180,false,paint);
+                    rect(canvas,3,11,7,18); rect(canvas,17,11,21,18);
+                    path(canvas,17,18,17,20,13,21);
+                    break;
                 case "music": path(canvas,10,17,10,5,21,2,21,14); canvas.drawOval(3,15,10,21,paint); canvas.drawOval(14,12,21,18,paint); break;
                 default:
                     canvas.drawCircle(12,12,8,paint); canvas.drawCircle(12,12,3,paint);

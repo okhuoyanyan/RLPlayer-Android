@@ -29,6 +29,26 @@ final class NetworkMusicFolders implements AutoCloseable {
 
     NetworkMusicFolders(MainActivity host) { this.host = host; }
 
+    void chooseStreaming() {
+        PlayerSheet sheet = new PlayerSheet(host, UiStrings.t("流媒体服务器设置"));
+        for (String protocol : new String[]{NetworkMusicSource.EMBY, NetworkMusicSource.SUBSONIC}) {
+            sheet.option(protocol, UiStrings.t("连接音乐服务器，支持高解析无损直连播放"), false, () -> form(protocol));
+        }
+        sheet.option(UiStrings.t("管理已添加流媒体与网络目录"), "", false, this::saved);
+        present(sheet);
+    }
+
+    void chooseCloudStorage() {
+        PlayerSheet sheet = new PlayerSheet(host, UiStrings.t("网盘与共享挂载设置"));
+        sheet.option(NetworkMusicSource.BAIDU, UiStrings.t("通过 OpenList 在本机授权，不需要电脑"), false, this::baidu);
+        sheet.option(UiStrings.t("其他网盘 (OpenList)"), UiStrings.t("阿里云盘、夸克、115、123 等网盘官方接口或自建 OpenList"), false,
+                () -> new OpenListLogin(host, this).choose());
+        sheet.option(NetworkMusicSource.SMB, UiStrings.t("连接 Windows 或 NAS 的共享文件夹"), false, () -> form(NetworkMusicSource.SMB));
+        sheet.option(NetworkMusicSource.WEBDAV, UiStrings.t("使用 HTTP 或 HTTPS 连接文件服务器"), false, () -> form(NetworkMusicSource.WEBDAV));
+        sheet.option(UiStrings.t("管理已添加网盘与目录"), "", false, this::saved);
+        present(sheet);
+    }
+
     void choose() {
         PlayerSheet sheet = new PlayerSheet(host, UiStrings.t("添加网络目录"));
         sheet.option(NetworkMusicSource.BAIDU, UiStrings.t("通过 OpenList 在本机授权，不需要电脑"), false, this::baidu);

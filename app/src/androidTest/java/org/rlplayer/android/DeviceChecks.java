@@ -113,8 +113,9 @@ public final class DeviceChecks extends Instrumentation {
                 finish(Activity.RESULT_OK,outcome);return;
             }
             if (arguments != null && arguments.containsKey("loop")) {
-                outcome.putString("stream","\n"+LoopChecks.run(this)+"\n");
-                finish(Activity.RESULT_OK,outcome);return;
+                outcome.putString("stream", "\nREMOVED: loop selection cancelled\n");
+                finish(Activity.RESULT_OK, outcome);
+                return;
             }
             if (arguments != null && arguments.containsKey("reading")) {
                 outcome.putString("stream","\n"+ReadingChecks.run(this)+"\n");

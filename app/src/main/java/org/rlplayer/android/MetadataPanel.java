@@ -142,7 +142,55 @@ final class MetadataPanel {
                 () -> { pane.dismiss(); new TrackAnalysis(host,track).select(); });
         host.line(box, "lyrics", UiStrings.t("歌词"), result.lyrics == null ? UiStrings.t("查看歌词") : UiStrings.t("已匹配歌词"),
                 () -> { pane.dismiss(); host.showLyrics(track); });
+        displayTaxonomySection(box, pane, track);
         displayEdition(box, edition, findingEdition);
+    }
+
+    private void displayTaxonomySection(LinearLayout box, PlayerSheet pane, MusicLibrary.Track track) {
+        TrackTaxonomyService.Result aiResult = TrackTaxonomyService.cached(host, track.id);
+        TrackTaxonomyService.Result merged = aiResult != null ? aiResult
+                : TrackTaxonomyService.baseline(track, fileEdition, edition);
+        host.section(box, aiResult != null ? UiStrings.t("曲目 10 大类资料（AI 已补完）") : UiStrings.t("曲目 10 大类资料"), null, null);
+        PlayerUi ui = host.ui();
+        LinearLayout grid = ui.card();
+        int shown = 0;
+        for (TrackTaxonomyService.Slot slot : TrackTaxonomyService.SLOTS) {
+            String value = merged.fields.getOrDefault(slot.label, "");
+            if (value.isEmpty()) continue;
+            if (shown > 0) ui.rule(grid);
+            LinearLayout row = ui.row();
+            row.setPadding(0, ui.dp(5), 0, ui.dp(5));
+            row.addView(ui.label(slot.label, 12, ui.muted, true), ui.size(54, -2));
+            row.addView(ui.label(value, 13, ui.ink, false), ui.weight());
+            grid.addView(row);
+            shown++;
+        }
+        if (shown == 0) grid.addView(ui.label(UiStrings.t("暂无结构化 10 大类资料，可点击下方按钮由 AI 补完。"), 12, ui.muted, false));
+        ui.gap(grid, 8);
+        grid.addView(ui.chip(aiResult != null ? UiStrings.t("重新执行 AI 10 大类补完") : UiStrings.t("AI 智能补完 10 大类资料"),
+                true, () -> enrichTaxonomy(pane, track)), ui.size(-1, -2));
+        box.addView(grid);
+    }
+
+    private void enrichTaxonomy(PlayerSheet pane, MusicLibrary.Track track) {
+        host.toast(UiStrings.t("正在调用 AI 梳理 10 大类曲目资料…"));
+        host.analysisWorker().execute(() -> {
+            try {
+                TrackTaxonomyService.enrichWithAi(host, track, fileEdition, edition);
+                host.runOnUiThread(() -> {
+                    if (host.closed()) return;
+                    if (sheet == pane && displayedTrack != null && track.id.equals(displayedTrack.id)) {
+                        displayTrack(pane, displayedTrack, repo.cachedTrack(displayedTrack));
+                    }
+                    host.rebuild();
+                    host.toast(UiStrings.t("10 大类曲目资料已补完并缓存"));
+                });
+            } catch (Exception e) {
+                host.runOnUiThread(() -> {
+                    if (!host.closed()) host.toast(UiStrings.f("AI 补完失败：%1$s", String.valueOf(e.getMessage())));
+                });
+            }
+        });
     }
 
     private void trackMediaActions(PlayerSheet pane, MusicLibrary.Track track) {

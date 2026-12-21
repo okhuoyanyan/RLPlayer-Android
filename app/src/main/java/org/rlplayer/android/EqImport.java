@@ -125,7 +125,7 @@ final class EqImport {
         content.addView(info);
         LinearLayout banks = ui.row();
         int[] selected = {-1};
-        TextView[] choices = new TextView[4];
+        TextView[] choices = new TextView[2];
         content.addView(banks);
         TextView error = ui.label("", 13, ui.ink, false);
         content.addView(error);

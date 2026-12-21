@@ -9,11 +9,36 @@ import java.util.function.IntConsumer;
 
 /** Positive offset shows a line earlier. Never edit the original lyric file or the audio clock. */
 final class LyricTuning {
+    static final int MODE_WATERFALL = 0, MODE_SINGLE_LINE = 1;
+
     private static SharedPreferences prefs(Context context) {
         return context.getSharedPreferences("lyric-tuning", Context.MODE_PRIVATE);
     }
     static int scale(Context context) { return prefs(context).getInt("scale", 100); }
+    static void setScale(Context context, int percent) {
+        prefs(context).edit().putInt("scale", Math.max(70, Math.min(170, percent))).apply();
+    }
     static int offset(Context context, String track) { return prefs(context).getInt("ms:" + track, 0); }
+    static int displayMode(Context context) { return prefs(context).getInt("display_mode", MODE_WATERFALL); }
+    static void setDisplayMode(Context context, int mode) {
+        prefs(context).edit().putInt("display_mode", mode == MODE_SINGLE_LINE ? MODE_SINGLE_LINE : MODE_WATERFALL).apply();
+    }
+    static boolean bilingualSplit(Context context) { return prefs(context).getBoolean("bilingual_split", true); }
+    static void setBilingualSplit(Context context, boolean enabled) {
+        prefs(context).edit().putBoolean("bilingual_split", enabled).apply();
+    }
+    static String aiTask(Context context, String trackId) {
+        String specific = trackId == null || trackId.isEmpty() ? "" : prefs(context).getString("ai:" + trackId, "");
+        return !specific.isEmpty() ? specific : prefs(context).getString("ai_default", "none");
+    }
+    static void setAiTask(Context context, String trackId, String taskTag) {
+        SharedPreferences.Editor e = prefs(context).edit();
+        String clean = taskTag == null || taskTag.isEmpty() ? "none" : taskTag;
+        if (trackId == null || trackId.isEmpty()) e.putString("ai_default", clean);
+        else if ("none".equals(clean)) e.remove("ai:" + trackId);
+        else e.putString("ai:" + trackId, clean);
+        e.apply();
+    }
     static float size(Context context, int base) { return base * scale(context) / 100f; }
     static long display(long position, int offset) { return position < 0 ? -1 : position + offset; }
     static long seek(long timestamp, int offset) { return Math.max(0, timestamp - offset); }

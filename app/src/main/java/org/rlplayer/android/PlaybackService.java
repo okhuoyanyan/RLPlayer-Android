@@ -573,7 +573,7 @@ public final class PlaybackService extends Service {
                         stopDetachedUsb();
                 }
             } else if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(event.getAction()) && !usbExclusiveRequested()) {
-                routeLost();
+                if (BatteryAndControls.isUnplugPauseEnabled(PlaybackService.this)) routeLost();
             }
         }
     };
@@ -619,11 +619,15 @@ public final class PlaybackService extends Service {
         FloatDecodePolicy.preferences(this).registerOnSharedPreferenceChangeListener(floatPreferenceChanged);
         QueueTransitionPolicy.preferences(this).registerOnSharedPreferenceChangeListener(queueTransitionChanged);
         mediaSession.setCallback(new MediaSession.Callback() {
-            @Override public void onPlay() { systemPlay(true); }
-            @Override public void onPause() { systemPlay(false); }
-            @Override public void onStop() { systemStop(); }
-            @Override public void onSkipToPrevious() { systemStep(-1); }
-            @Override public void onSkipToNext() { systemStep(1); }
+            @Override public boolean onMediaButtonEvent(Intent mediaButtonIntent) {
+                if (!BatteryAndControls.isWireControlEnabled(PlaybackService.this)) return true;
+                return super.onMediaButtonEvent(mediaButtonIntent);
+            }
+            @Override public void onPlay() { if (BatteryAndControls.isWireControlEnabled(PlaybackService.this)) systemPlay(true); }
+            @Override public void onPause() { if (BatteryAndControls.isWireControlEnabled(PlaybackService.this)) systemPlay(false); }
+            @Override public void onStop() { if (BatteryAndControls.isWireControlEnabled(PlaybackService.this)) systemStop(); }
+            @Override public void onSkipToPrevious() { if (BatteryAndControls.isWireControlEnabled(PlaybackService.this)) systemStep(-1); }
+            @Override public void onSkipToNext() { if (BatteryAndControls.isWireControlEnabled(PlaybackService.this)) systemStep(1); }
             @Override public void onSeekTo(long position) {
                 if (phoneCastController != null) phoneCastController.seekPhoneCast(position);
                 else seekTo(position);
@@ -1225,7 +1229,31 @@ public final class PlaybackService extends Service {
         }
         discardEqPreview();
         clearAlbumSuccessor();
-        processing = new Processing(preset, multiplier, 0, effects);
+        processing = new Processing(preset, multiplier, 0, applyDvcIfEligible(effects));
+    }
+
+    void reapplyDvc() {
+        applyProcessing(processing.preset, processing.multiplier, processing.effects);
+    }
+
+    private JSONObject applyDvcIfEligible(JSONObject sourceEffects) {
+        try {
+            JSONObject out = sourceEffects == null ? new JSONObject() : new JSONObject(sourceEffects.toString());
+            if (usbExclusiveRequested() || ListeningMode.current(this) == ListeningMode.CUSTOM) {
+                return out;
+            }
+            FloatDecodePolicy.Route route = sharedDecodeRoute(true);
+            boolean bt = route != null && route.profile != null && FloatDecodePolicy.BLUETOOTH.equals(route.profile.category);
+            if (!DeviceScreen.isDvcEnabled(this, bt)) {
+                return out;
+            }
+            double db = DeviceScreen.getDvcDb(this, bt);
+            out.put("volumeDb", db);
+            out.put("dvcActive", true);
+            return out;
+        } catch (JSONException ignored) {
+            return sourceEffects;
+        }
     }
 
     void auditionEq(String trackId, JSONObject draft) {
@@ -2756,12 +2784,15 @@ public final class PlaybackService extends Service {
         return playbackWakeLock != null && playbackWakeLock.isHeld();
     }
 
+    void refreshWakeLock() {
+        updatePlaybackWakeLock();
+    }
+
     @android.annotation.SuppressLint("WakelockTimeout")
     private void updatePlaybackWakeLock() {
         if (playbackWakeLock == null) return;
-        // USB and the DSP producer need CPU time even before PCM reaches a sink.
-        // The service owns the lease for the current output only, including long tracks.
-        boolean needed = !destroyed && foreground && keepCpuForOutput && current() != null
+        boolean forceKeep = BatteryAndControls.isKeepAliveWakeLock(this);
+        boolean needed = !destroyed && foreground && (keepCpuForOutput || forceKeep) && current() != null
                 && (playing || preparing && wantPlayback);
         if (needed && !playbackWakeLock.isHeld()) playbackWakeLock.acquire();
         else if (!needed && playbackWakeLock.isHeld()) playbackWakeLock.release();

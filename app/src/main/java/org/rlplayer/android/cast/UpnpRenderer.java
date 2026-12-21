@@ -293,7 +293,49 @@ final class UpnpRenderer {
     }
 
     void play() throws Exception { soap("Play", "<Speed>1</Speed>"); }
+    void pause() throws Exception { soap("Pause", ""); }
     void stop() throws Exception { soap("Stop", ""); }
+    void seek(long positionMs) throws Exception {
+        long totalSec = Math.max(0L, positionMs / 1000L);
+        String target = String.format(Locale.ROOT, "%02d:%02d:%02d", totalSec / 3600L, (totalSec % 3600L) / 60L, totalSec % 60L);
+        soap("Seek", "<Unit>REL_TIME</Unit><Target>" + target + "</Target>");
+    }
+
+    static final class PositionInfo {
+        final long positionMs;
+        final long durationMs;
+        PositionInfo(long positionMs, long durationMs) {
+            this.positionMs = positionMs;
+            this.durationMs = durationMs;
+        }
+    }
+
+    PositionInfo positionInfo() throws Exception {
+        XmlPullParser parser = xmlParser(soap("GetPositionInfo", ""));
+        long relMs = -1L, durMs = -1L;
+        for (int event = parser.nextToken(); event != XmlPullParser.END_DOCUMENT; event = parser.nextToken()) {
+            if (event == XmlPullParser.DOCDECL) return null;
+            if (event != XmlPullParser.START_TAG) continue;
+            String tag = parser.getName();
+            if ("RelTime".equals(tag)) relMs = parseHms(parser.nextText().trim());
+            else if ("TrackDuration".equals(tag)) durMs = parseHms(parser.nextText().trim());
+        }
+        return relMs < 0 && durMs < 0 ? null : new PositionInfo(Math.max(0L, relMs), Math.max(0L, durMs));
+    }
+
+    private static long parseHms(String text) {
+        if (text == null || text.isEmpty() || "NOT_IMPLEMENTED".equalsIgnoreCase(text)) return -1L;
+        String[] parts = text.split(":");
+        if (parts.length != 3) return -1L;
+        try {
+            long h = Long.parseLong(parts[0].trim());
+            long m = Long.parseLong(parts[1].trim());
+            double s = Double.parseDouble(parts[2].trim());
+            return Math.max(0L, Math.round((h * 3600.0 + m * 60.0 + s) * 1000.0));
+        } catch (NumberFormatException ignored) {
+            return -1L;
+        }
+    }
 
     String transportState() throws Exception {
         XmlPullParser parser = xmlParser(soap("GetTransportInfo", ""));
@@ -333,7 +375,7 @@ final class UpnpRenderer {
             }
             int status = request.getResponseCode();
             if (status >= 200 && status < 300) {
-                if (!action.equals("GetTransportInfo") && !action.equals("GetProtocolInfo")) return new byte[0];
+                if (!action.equals("GetTransportInfo") && !action.equals("GetProtocolInfo") && !action.equals("GetPositionInfo")) return new byte[0];
                 try (InputStream reply = request.getInputStream()) {
                     return readBounded(reply, 32 * 1024);
                 }

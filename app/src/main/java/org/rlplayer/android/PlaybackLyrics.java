@@ -170,8 +170,25 @@ final class PlaybackLyrics implements AutoCloseable {
         render();
     }
 
+    private String resolveDisplayLine(String raw) {
+        if (raw == null || raw.isEmpty() || track == null) return "";
+        String taskTag = LyricTuning.aiTask(context, track.id);
+        AiLyricsService.Task task = AiLyricsService.Task.fromTag(taskTag);
+        if (task != AiLyricsService.Task.NONE) {
+            java.util.Map<String, String> map = AiLyricsService.cached(context, track.id, task, "zh");
+            String translated = map.get(raw.trim());
+            if (translated != null && !translated.isEmpty() && !translated.equals(raw.trim())) {
+                String primary = LyricTuning.bilingualSplit(context)
+                        ? AiLyricsService.splitBilingualLine(raw).first : raw;
+                return primary + "\n" + translated;
+            }
+        }
+        return raw;
+    }
+
     private void render() {
-        String line = track == null ? "" : currentLine(lyrics, LyricTuning.display(position,LyricTuning.offset(context,track.id)));
+        String rawLine = track == null ? "" : currentLine(lyrics, LyricTuning.display(position, LyricTuning.offset(context, track.id)));
+        String line = resolveDisplayLine(rawLine);
         main.removeCallbacks(checkPermissions);
         if (!line.isEmpty() && (playing || paused)
                 && (!OFF.equals(preferences.getString(MODE, OFF))

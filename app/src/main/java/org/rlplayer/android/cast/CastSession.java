@@ -43,6 +43,9 @@ public final class CastSession {
     // The worker owns these two resources. The UI only reads the corresponding active state.
     private CastStream stream;
     private UpnpRenderer transport;
+    private MusicLibrary.Track sourceTrack;
+    private long remotePositionMs, remoteDurationMs, remoteSyncedAtMs;
+    private boolean remotePaused;
 
     private CastSession(Context context) {
         this.context = context;
@@ -79,6 +82,24 @@ public final class CastSession {
     public void addListener(Runnable listener) { listeners.add(listener); }
     public void removeListener(Runnable listener) { listeners.remove(listener); }
     public boolean active() { return active != null; }
+    public boolean isPaused() { return remotePaused; }
+    public MusicLibrary.Track track() { return sourceTrack; }
+    public void associateTrack(MusicLibrary.Track track) {
+        this.sourceTrack = track;
+        if (track != null && track.durationMs > 0 && remoteDurationMs <= 0) remoteDurationMs = track.durationMs;
+        changed();
+    }
+    public long durationMs() {
+        if (remoteDurationMs > 0) return remoteDurationMs;
+        return sourceTrack != null ? sourceTrack.durationMs : 0L;
+    }
+    public long positionMs() {
+        if (active == null) return 0L;
+        if (remotePaused) return remotePositionMs;
+        long est = remotePositionMs + Math.max(0L, SystemClock.elapsedRealtime() - remoteSyncedAtMs);
+        long dur = durationMs();
+        return dur > 0 ? Math.min(dur, est) : est;
+    }
     public String route() { return active == null ? "" : UiStrings.f("手机曲库 → %1$s", active) + " · " + mediaFormat(); }
     public String status() { return status.get(); }
     public String receiverFormats() {
@@ -111,6 +132,7 @@ public final class CastSession {
     }
 
     void loadTrack(MusicLibrary.Track track) {
+        associateTrack(track);
         if (track.isCueTrack()) replaceMedia(() -> cueMedia(track), () -> UiStrings.t("正在准备当前 CUE 分轨…"));
         else load(track.uri);
     }
@@ -260,6 +282,10 @@ public final class CastSession {
                 transport = receiver;
                 if (generation != ticket) { closeTransport(true); return; }
                 receiver.play();
+                remotePositionMs = 0L;
+                remoteDurationMs = sourceTrack != null ? sourceTrack.durationMs : 0L;
+                remoteSyncedAtMs = SystemClock.elapsedRealtime();
+                remotePaused = false;
                 ui.post(() -> {
                     if (generation != ticket) return;
                     mark(false, () -> fetched.get() ? transferStatus(receiver) : UiStrings.f("%1$s 已接受播放请求，等待从手机取流。", receiver));
@@ -285,9 +311,18 @@ public final class CastSession {
                 String state;
                 try { state = receiver.transportState(); }
                 catch (Exception error) { state = ""; }
+                UpnpRenderer.PositionInfo posInfo = null;
+                try { posInfo = receiver.positionInfo(); }
+                catch (Exception ignored) { }
                 String transportState = state;
+                UpnpRenderer.PositionInfo sampledPos = posInfo;
                 ui.post(() -> {
                     if (generation != ticket || active == null) return;
+                    if (sampledPos != null) {
+                        remotePositionMs = sampledPos.positionMs;
+                        if (sampledPos.durationMs > 0) remoteDurationMs = sampledPos.durationMs;
+                        remoteSyncedAtMs = SystemClock.elapsedRealtime();
+                    }
                     long now = SystemClock.elapsedRealtime();
                     boolean read = fetched.get();
                     switch (observation.observe(transportState, read, now)) {
@@ -297,8 +332,16 @@ public final class CastSession {
                             finish(ticket, () -> UiStrings.t("接收端已取流，但未确认播放。短曲可能在状态查询之间结束。"));
                             return;
                         case NO_FETCH: finish(ticket, () -> UiStrings.t("接收端未从手机取流，已收回链接。")); return;
-                        case PLAYING: mark(false, () -> UiStrings.f("%1$s 正在播放手机音频。", receiver)); break;
-                        case PAUSED: mark(false, () -> UiStrings.f("%1$s 已暂停。", receiver)); break;
+                        case PLAYING:
+                            remotePaused = false;
+                            mark(false, () -> UiStrings.f("%1$s 正在播放手机音频。", receiver));
+                            changed();
+                            break;
+                        case PAUSED:
+                            remotePaused = true;
+                            mark(false, () -> UiStrings.f("%1$s 已暂停。", receiver));
+                            changed();
+                            break;
                         case WAIT:
                             if (!read && now - observation.started > 5000) {
                                 mark(false, () -> UiStrings.f("%1$s 尚未通过取流链接读取音频。", receiver));
@@ -321,7 +364,43 @@ public final class CastSession {
         CastKeepAliveService.end(context);
     }
 
+    public void pause() {
+        UpnpRenderer receiver = active;
+        if (receiver == null) return;
+        remotePaused = true;
+        changed();
+        network.execute(() -> {
+            try { receiver.pause(); } catch (Exception ignored) {}
+        });
+    }
+
+    public void resume() {
+        UpnpRenderer receiver = active;
+        if (receiver == null) return;
+        remotePaused = false;
+        remoteSyncedAtMs = SystemClock.elapsedRealtime();
+        changed();
+        network.execute(() -> {
+            try { receiver.play(); } catch (Exception ignored) {}
+        });
+    }
+
+    public void seekTo(long targetMs) {
+        UpnpRenderer receiver = active;
+        if (receiver == null) return;
+        long clamped = Math.max(0L, durationMs() > 0 ? Math.min(durationMs(), targetMs) : targetMs);
+        remotePositionMs = clamped;
+        remoteSyncedAtMs = SystemClock.elapsedRealtime();
+        changed();
+        network.execute(() -> {
+            try { receiver.seek(clamped); } catch (Exception ignored) {}
+        });
+    }
+
     public void stop() {
+        remotePositionMs = 0L;
+        remoteDurationMs = 0L;
+        remotePaused = false;
         if (active == null) {
             if (selectingMedia) {
                 ++generation;

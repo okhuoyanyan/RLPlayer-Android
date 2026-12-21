@@ -90,8 +90,8 @@ final class StudioBank {
     static JSONObject dsdEffects(JSONObject effects) throws JSONException {
         JSONObject selected = new JSONObject();
         if (effects != null) {
-            for (String key : new String[]{"boundRoute","boundName","bufferMs","sdmPreset", "sdmModulator", "sdmDither", "sdmExecution", "pcmBackend", "twoStage", "volumeDb", "headroomDb", "crossfeed", "crossHz", "crossDb",
-                    "eq", "eqPreampDb", "headphoneEq"}) {
+            for (String key : new String[]{"boundRoute","boundName","bufferMs","sdmPreset","sdmPresetNx","sdmModulator","sdmDither","sdmExecution","pcmBackend","twoStage","volumeDb","headroomDb","dvcEnabled","dvcDb","crossfeed","crossHz","crossDb",
+                    "eq","eqPreampDb","eqSlotId","eqSlotName","headphoneEq"}) {
                 if (!effects.isNull(key)) selected.put(key, effects.get(key));
             }
         }
@@ -151,7 +151,8 @@ final class StudioBank {
             if (value == null || value == JSONObject.NULL || Boolean.FALSE.equals(value)) continue;
             switch (key) {
                 case "boundRoute": case "boundName": case "channelDb": case "stereoOnly": case "bufferMs": case "fadeMs":
-                case "playbackMode": case "sdmPreset": case "sdmModulator": case "sdmDither": case "sdmExecution": continue;
+                case "playbackMode": case "sdmPreset": case "sdmPresetNx": case "filterNx": case "eqSlotId": case "eqSlotName":
+                case "sdmModulator": case "sdmDither": case "sdmExecution": case "dvcEnabled": case "dvcDb": continue;
                 case ReplayGain.KEY:
                     if (!ReplayGain.OFF.equals(ReplayGain.mode(effects))
                             && !"bit_perfect".equals(effects.optString("playbackMode"))) return true;

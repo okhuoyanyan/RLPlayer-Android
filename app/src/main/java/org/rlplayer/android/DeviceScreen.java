@@ -172,74 +172,291 @@ final class DeviceScreen {
         return name == null || name.toString().trim().isEmpty() ? UiStrings.t("Android 系统路由") : name.toString();
     }
 
+    private static final String DVC_PREFS = "rlplayer_dvc";
+
+    static boolean isDvcEnabled(Context context, boolean bluetooth) {
+        return context.getSharedPreferences(DVC_PREFS, Context.MODE_PRIVATE)
+                .getBoolean(bluetooth ? "bt_enabled" : "local_enabled", false);
+    }
+
+    static double getDvcDb(Context context, boolean bluetooth) {
+        return context.getSharedPreferences(DVC_PREFS, Context.MODE_PRIVATE)
+                .getFloat(bluetooth ? "bt_db" : "local_db", 0.0f);
+    }
+
+    static void setDvc(Context context, boolean bluetooth, boolean enabled, double db) {
+        context.getSharedPreferences(DVC_PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean(bluetooth ? "bt_enabled" : "local_enabled", enabled)
+                .putFloat(bluetooth ? "bt_db" : "local_db", (float) Math.max(-60.0, Math.min(0.0, db)))
+                .apply();
+    }
+
+    static boolean isUpnpUpsamplingEnabled(Context context) {
+        return context.getSharedPreferences(DVC_PREFS, Context.MODE_PRIVATE)
+                .getBoolean("upnp_upsampling", true);
+    }
+
+    static void setUpnpUpsamplingEnabled(Context context, boolean enabled) {
+        context.getSharedPreferences(DVC_PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean("upnp_upsampling", enabled)
+                .apply();
+    }
+
     void quickOutputSheet() {
-        PlayerSheet sheet = new PlayerSheet(host, UiStrings.t("切换输出"));
+        PlayerSheet sheet = new PlayerSheet(host, UiStrings.t("输出与模式"));
         if (host.remoteMode()) {
-            host.hint(sheet.body, UiStrings.f("当前正在遥控：%1$s", host.remoteSummary()));
+            host.hint(sheet.body, UiStrings.f("当前处于 RLNet 远控模式（完全接管电脑端）：%1$s", host.remoteSummary()));
             sheet.option(UiStrings.t("电脑播放设置"), host.remoteViews().header(), false, host.remoteViews()::playbackSettings);
             sheet.option(UiStrings.t("切换或重连电脑"), UiStrings.t("重新选择同一局域网下的电脑播放器"), false, host::openRemote);
-            sheet.option(UiStrings.t("切回本机播放"), UiStrings.t("退出遥控模式，使用手机或外接解码器"), false, host::exitRemoteToLocal);
+            sheet.option(UiStrings.t("切回本机播放"), UiStrings.t("退出 RLNet 远控模式，恢复手机本地输出"), false, host::exitRemoteToLocal);
             sheet.present();
             return;
         }
+
         PlaybackService service = host.outputService();
         boolean exclusive = selected();
+        boolean casting = host.castActive();
+        AudioDeviceInfo bt = bluetooth();
+        AudioDeviceInfo activeShared = activeSharedDevice();
+        boolean btActive = !exclusive && !casting && activeShared != null
+                && FloatDecodePolicy.BLUETOOTH.equals(FloatDecodePolicy.category(activeShared.getType()));
+        boolean localActive = !exclusive && !casting && !btActive;
         List<UsbDevice> usbDevices = UsbExclusive.devices(usbManager);
-        String routeSummary = sharedRouteLabel();
+
         host.hint(sheet.body, UiStrings.f("当前输出：%1$s", host.output()));
-        sheet.option(UiStrings.t("本机 / 系统输出"),
-                UiStrings.f("当前系统路由：%1$s · 由系统管理音量与共享混音", routeSummary),
-                !exclusive && !host.castActive(), this::shared);
+
+        // Mode 1: Local output
+        String localSub = sharedRouteLabel() + (isDvcEnabled(host, false)
+                ? String.format(Locale.ROOT, UiStrings.t(" · DVC %+.1f dB"), getDvcDb(host, false))
+                : UiStrings.t(" · 系统音量 / 解码精度"));
+        sheet.option(UiStrings.t("1. 本地输出"), localSub, localActive, this::openLocalOutputSheet);
+
+        // Mode 2: External DAC (Exclusive)
+        String usbSub;
         if (usbDevices.isEmpty()) {
-            host.line(sheet.body, "usb", UiStrings.t("外接 USB DAC"),
-                    UiStrings.t("未检测到设备 · 插入 UAC2 解码器后可在此切换独占"), null);
+            usbSub = UiStrings.t("未接入 UAC2 USB DAC · 插入后可配置独占与 DoP/DSD");
         } else {
-            for (UsbDevice dev : usbDevices) {
-                boolean active = exclusive && service != null && dev.equals(service.usbExclusiveDevice());
-                sheet.option(product(dev),
-                        active ? UiStrings.t("USB 独占已启用 · 点击管理音量、DoP、原生 DSD 与规格")
-                                : UiStrings.t("点击授予权限并启用 USB 独占直通"),
-                        active, () -> {
-                            if (active) deviceMenu(dev);
-                            else request(dev, () -> {
-                                PlaybackService activeService = host.outputService();
-                                if (activeService != null) {
-                                    activeService.setUsbExclusive(dev);
-                                    host.refreshDevice();
-                                    host.refreshOutputIndicator();
-                                }
-                            });
-                        });
-                if (active && service != null) {
-                    boolean nativePlaying = host.playback() != null && host.playback().processingFacts.usbNativeDsdActive;
-                    if (!nativePlaying) {
-                        sheet.option(UiStrings.t("独占音量设置"), volumeDescription(service), false, () -> gainMenu(dev));
-                    }
-                    dopOption(sheet, service, dev);
-                    if (service.usbNativeDsdAvailable()) {
-                        sheet.option(UiStrings.t("原生 DSD"),
-                                service.usbNativeDsdRequested() ? UiStrings.t("已开启 · 使用 DAC 实体旋钮")
-                                        : UiStrings.t("未开启 · 支持 DSF 直送与 PCM 转 DSD"),
-                                service.usbNativeDsdRequested(), () -> nativeDsdMenu(dev));
-                    }
+            usbSub = product(usbDevices.get(0)) + (exclusive
+                    ? UiStrings.t(" · 独占输出中 · 音量/DoP/DSD 设置")
+                    : UiStrings.t(" · 已连接 · 点击开启或配置 USB 独占"));
+        }
+        sheet.option(UiStrings.t("2. 外接 DAC（独占输出）"), usbSub, exclusive, this::openUsbOutputSheet);
+
+        // Mode 3: UPnP Cast
+        String upnpSub = casting
+                ? host.castingRouteSummary()
+                : UiStrings.f("局域网投放 · %1$s · 进度拖动与歌词同步",
+                        isUpnpUpsamplingEnabled(host) ? UiStrings.t("联动音乐台升频") : UiStrings.t("原文件直投"));
+        sheet.option(UiStrings.t("3. UPnP 投放"), upnpSub, casting, this::openUpnpOutputSheet);
+
+        // Mode 4: Bluetooth
+        String btName = bt != null && bt.getProductName() != null ? bt.getProductName().toString() : "";
+        String btSub = bt == null
+                ? UiStrings.t("未连接蓝牙音频设备 · 可预设蓝牙 DVC 与编码精度")
+                : (btName.isEmpty() ? UiStrings.t("蓝牙设备") : btName) + (isDvcEnabled(host, true)
+                        ? String.format(Locale.ROOT, UiStrings.t(" · DVC %+.1f dB"), getDvcDb(host, true))
+                        : UiStrings.t(" · DVC 与蓝牙解码设置"));
+        sheet.option(UiStrings.t("4. 蓝牙输出"), btSub, btActive, () -> openBluetoothOutputSheet(bt));
+
+        // Special Mode: RLNet PC Remote Control
+        host.section(sheet.body, UiStrings.t("特殊链接模式"), null, null);
+        sheet.option(UiStrings.t("RLNet 远控电脑"),
+                UiStrings.t("完全接管 PC 端（专辑、音乐、网盘与流媒体全部直接使用电脑端）"),
+                false, this::openRlNetTakeoverSheet);
+        sheet.present();
+    }
+
+    private void addDvcControls(PlayerSheet sheet, boolean bluetooth) {
+        PlayerUi ui = host.ui();
+        boolean enabled = isDvcEnabled(host, bluetooth);
+        double db = getDvcDb(host, bluetooth);
+        boolean lockedByStudio = host.studioModeActive() || selected();
+
+        sheet.option(UiStrings.t("DVC 精细数字音量"),
+                lockedByStudio ? UiStrings.t("当前由音乐台独立音量或 USB 独占控制，DVC 自动让位（不重叠）")
+                        : enabled ? String.format(Locale.ROOT, UiStrings.t("已启用 · 当前 %+.1f dB（绕开系统粗略阶梯）"), db)
+                        : UiStrings.t("未启用 · 开启后由 64-bit DSP 精细调控输出电平"),
+                enabled && !lockedByStudio, () -> {
+                    setDvc(host, bluetooth, !enabled, db);
+                    PlaybackService s = host.outputService();
+                    if (s != null) s.reapplyDvc();
+                    sheet.dismiss();
+                    if (bluetooth) openBluetoothOutputSheet(bluetooth());
+                    else openLocalOutputSheet();
+                });
+
+        if (enabled && !lockedByStudio) {
+            LinearLayout sliderBox = ui.stack();
+            sliderBox.setPadding(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(10));
+            sliderBox.setBackground(ui.box(ui.field, 12, true));
+            LinearLayout top = ui.row();
+            top.addView(ui.label(UiStrings.t("DVC 增益衰减"), 12, ui.muted, false), ui.weight());
+            TextView valLabel = ui.label(String.format(Locale.ROOT, "%+.1f dB", db).replace('-', '−'), 13, ui.accent, true);
+            top.addView(valLabel);
+            sliderBox.addView(top);
+
+            android.widget.SeekBar bar = new android.widget.SeekBar(host);
+            bar.setMax(120);
+            bar.setProgress(Math.max(0, Math.min(120, (int) Math.round((db + 60.0) * 2.0))));
+            bar.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(android.widget.SeekBar seekBar, int p, boolean fromUser) {
+                    if (!fromUser) return;
+                    double cur = (p - 120) / 2.0;
+                    valLabel.setText(String.format(Locale.ROOT, "%+.1f dB", cur).replace('-', '−'));
                 }
+                @Override public void onStartTrackingTouch(android.widget.SeekBar seekBar) {}
+                @Override public void onStopTrackingTouch(android.widget.SeekBar seekBar) {
+                    double chosen = (seekBar.getProgress() - 120) / 2.0;
+                    setDvc(host, bluetooth, true, chosen);
+                    PlaybackService s = host.outputService();
+                    if (s != null) s.reapplyDvc();
+                }
+            });
+            sliderBox.addView(bar, ui.size(-1, 36));
+            sheet.body.addView(sliderBox);
+            ui.gap(sheet.body, 8);
+        }
+    }
+
+    private void openLocalOutputSheet() {
+        PlayerSheet sheet = new PlayerSheet(host, UiStrings.t("本地输出设置"));
+        host.hint(sheet.body, UiStrings.f("当前路由：%1$s · 扬声器与有线耳机默认共用本模式", sharedRouteLabel()));
+        if (selected() || host.castActive()) {
+            sheet.option(UiStrings.t("切回本地输出"), UiStrings.t("停止外接独占或投放，使用手机本机输出"), false, () -> {
+                shared();
+                if (host.castActive()) host.stopUpnpCast();
+            });
+        }
+        addDvcControls(sheet, false);
+        sheet.option(UiStrings.t("有损音频解码精度"), outputSettings.summaryLabel(), false, outputSettings::profiles);
+        sheet.option(UiStrings.t("本机硬件规格与格式"), UiStrings.t("查看 Android 共享混音采样率与位深"), false, () -> {
+            PlayerSheet specs = new PlayerSheet(host, UiStrings.t("本地输出规格"));
+            sharedSpecs(specs, device(false));
+            specs.present();
+        });
+        if (audio != null && !audio.isVolumeFixed()) {
+            String level = UiStrings.f("%1$s / %2$s 格", audio.getStreamVolume(AudioManager.STREAM_MUSIC),
+                    audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+            sheet.option(UiStrings.t("系统媒体音量面板"), level, false, this::openSystemVolume);
+        }
+        sheet.option(UiStrings.t("系统播放诊断"), UiStrings.t("检测缓冲区欠载、卡顿或降频状态"), false, outputSettings::health);
+        sheet.present();
+    }
+
+    private void openUsbOutputSheet() {
+        List<UsbDevice> devices = UsbExclusive.devices(usbManager);
+        PlaybackService service = host.outputService();
+        boolean exclusive = selected();
+        PlayerSheet sheet = new PlayerSheet(host, UiStrings.t("外接 DAC · USB 独占"));
+        if (devices.isEmpty()) {
+            host.hint(sheet.body, UiStrings.t("未检测到外接 USB DAC。插入支持 UAC2 的外置解码器后，可在此一键开启独占直通、硬件音量、DoP 与原生 DSD。"));
+            sheet.option(UiStrings.t("查看音频输出诊断页"), UiStrings.t("进入设备管理查看完整硬件信息"), false,
+                    () -> host.navigate(MainActivity.DEVICES));
+            sheet.present();
+            return;
+        }
+        for (UsbDevice dev : devices) {
+            boolean active = exclusive && service != null && dev.equals(service.usbExclusiveDevice());
+            sheet.option(product(dev),
+                    active ? UiStrings.t("USB 独占运行中 · 点击进入设备详情") : UiStrings.t("点击授予 USB 权限并启用独占直通"),
+                    active, () -> {
+                        if (active) deviceMenu(dev);
+                        else request(dev, () -> {
+                            PlaybackService s = host.outputService();
+                            if (s != null) {
+                                s.setUsbExclusive(dev);
+                                host.refreshDevice();
+                                host.refreshOutputIndicator();
+                            }
+                        });
+                    });
+            if (active && service != null) {
+                boolean nativePlaying = host.playback() != null && host.playback().processingFacts.usbNativeDsdActive;
+                if (!nativePlaying) {
+                    sheet.option(UiStrings.t("独占音量（硬件/软件）"), volumeDescription(service), false, () -> gainMenu(dev));
+                }
+                dopOption(sheet, service, dev);
+                if (service.usbNativeDsdAvailable()) {
+                    sheet.option(UiStrings.t("原生 DSD 输出"),
+                            service.usbNativeDsdRequested() ? UiStrings.t("已开启 · 使用 DAC 实体旋钮")
+                                    : UiStrings.t("未开启 · 支持 DSF 直送与 PCM 转 DSD"),
+                            service.usbNativeDsdRequested(), () -> nativeDsdMenu(dev));
+                }
+                sheet.option(UiStrings.t("查看 DAC 支持规格"), UsbExclusive.describe(dev), false, () -> specs(dev));
             }
         }
-        AudioDeviceInfo wireless = bluetooth();
-        if (wireless != null) {
-            CharSequence btName = wireless.getProductName();
-            sheet.option(UiStrings.t("蓝牙音频"),
-                    UiStrings.f("%1$s · 格式与系统音量", btName == null ? UiStrings.t("蓝牙设备") : btName.toString()),
-                    false, () -> bluetoothMenu(wireless));
+        if (exclusive) {
+            sheet.option(UiStrings.t("退出 USB 独占，切回本地输出"), "", false, this::shared);
         }
-        host.section(sheet.body, UiStrings.t("网络与电脑"), null, null);
-        sheet.option("手机接收投放","临时接收指定电脑传来的 WAV",false,receive::show);
-        sheet.option(UiStrings.t("UPnP 投放"), UiStrings.t("将手机音源投放到局域网播放器"), host.castActive(), host::openUpnpOutput);
-        sheet.option(UiStrings.t("RLNet 投放电脑"), UiStrings.t("播放手机音源 · 使用手机处理设置"), false, host::castToComputer);
-        sheet.option(UiStrings.t("遥控电脑版"), host.remoteSummary(), false, host::openRemote);
-        host.section(sheet.body, UiStrings.t("更多"), null, null);
-        sheet.option(UiStrings.t("输出与设备设置"), UiStrings.t("查看硬件规格、有损解码精度与播放诊断"), false,
-                () -> host.navigate(MainActivity.DEVICES));
+        sheet.present();
+    }
+
+    private void openUpnpOutputSheet() {
+        PlayerSheet sheet = new PlayerSheet(host, UiStrings.t("UPnP 投放设置"));
+        boolean casting = host.castActive();
+        boolean upsampling = isUpnpUpsamplingEnabled(host);
+        host.hint(sheet.body, casting
+                ? UiStrings.f("正在投放：%1$s（已开启进度条拖动与歌词同步）", host.castingRouteSummary())
+                : UiStrings.t("支持将当前播放或升频渲染后的高解析音频投放到局域网 DLNA/UPnP 设备，并实时同步进度与歌词。"));
+
+        sheet.option(UiStrings.t("联动升频/音效输出"),
+                upsampling ? UiStrings.t("已开启 · 按当前音乐台/听音风格渲染后高解析投放")
+                        : UiStrings.t("已关闭 · 直接向接收端推送手机原始音频文件"),
+                upsampling, () -> {
+                    setUpnpUpsamplingEnabled(host, !upsampling);
+                    sheet.dismiss();
+                    openUpnpOutputSheet();
+                });
+
+        sheet.option(casting ? UiStrings.t("管理当前 UPnP 设备与接收端") : UiStrings.t("选择设备并开始 UPnP 投放"),
+                UiStrings.t("扫描局域网接收端或手动输入设备地址"), false, host::openUpnpOutput);
+
+        if (casting) {
+            sheet.option(UiStrings.t("停止当前 UPnP 投放"), UiStrings.t("断开投放并回收临时音频流"), false, host::stopUpnpCast);
+        }
+        sheet.present();
+    }
+
+    private void openBluetoothOutputSheet(AudioDeviceInfo dev) {
+        PlayerSheet sheet = new PlayerSheet(host, UiStrings.t("蓝牙输出设置"));
+        FloatDecodePolicy.Profile profile = FloatDecodePolicy.output(host, dev);
+        if (profile == null) profile = FloatDecodePolicy.categoryProfile(FloatDecodePolicy.BLUETOOTH);
+        FloatDecodePolicy.Profile selectedProfile = profile;
+        if (dev == null) {
+            host.hint(sheet.body, UiStrings.t("当前未检测到已连接的蓝牙音频设备；连接后系统会自动切入蓝牙路由，此处预设的 DVC 与精度将自动生效。"));
+        } else {
+            CharSequence productName = dev.getProductName();
+            host.line(sheet.body, "bluetooth", productName == null ? UiStrings.t("蓝牙设备") : productName.toString(),
+                    UiStrings.t("已连接 · 送入 Android PCM 后由蓝牙栈协商编码"), null);
+            sharedSpecs(sheet, dev);
+        }
+        if (selected() || host.castActive()) {
+            sheet.option(UiStrings.t("切回系统/蓝牙输出"), UiStrings.t("退出 USB 独占或投放"), false, () -> {
+                shared();
+                if (host.castActive()) host.stopUpnpCast();
+            });
+        }
+        addDvcControls(sheet, true);
+        sheet.option(UiStrings.t("蓝牙有损音频解码精度"),
+                profile.individual ? profile.label : UiStrings.t("蓝牙音频 · 按类型设置"),
+                false, () -> { sheet.dismiss(); outputSettings.profile(selectedProfile); });
+        if (dev != null) outputSettings.historyRow(sheet, profile);
+        if (audio != null) {
+            boolean fixed = audio.isVolumeFixed();
+            String level = fixed ? UiStrings.t("系统固定音量（绝对音量）")
+                    : UiStrings.f("%1$s / %2$s 格", audio.getStreamVolume(AudioManager.STREAM_MUSIC), audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+            sheet.option(UiStrings.t("系统媒体音量"), level, false, fixed ? null : this::openSystemVolume);
+        }
+        sheet.present();
+    }
+
+    private void openRlNetTakeoverSheet() {
+        PlayerSheet sheet = new PlayerSheet(host, UiStrings.t("RLNet 远控电脑（特殊模式）"));
+        host.hint(sheet.body, UiStrings.t("注意：连接并进入 RLNet 远控模式后，手机端将「完全接管电脑端 RLPlayer」——所有专辑、曲库、网盘（OpenList）及流媒体内容都将直接使用电脑端，本机曲库和本地播放引擎暂不参与混播。"));
+        sheet.option(UiStrings.t("连接并完全接管 PC 端"), host.remoteSummary(), true, host::openRemote);
+        host.section(sheet.body, UiStrings.t("辅助传输"), null, null);
+        sheet.option(UiStrings.t("RLNet 手机音频投屏电脑"), UiStrings.t("将手机音频流实时送往电脑声卡/DAC"), false, host::castToComputer);
+        sheet.option(UiStrings.t("手机接收电脑投放 WAV"), UiStrings.t("让电脑端向手机推流监听"), false, receive::show);
         sheet.present();
     }
 

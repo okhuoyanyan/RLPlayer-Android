@@ -177,7 +177,10 @@ final class RemotePlaybackViews {
         switch (tab) {
             case 1: library(body, false); break;
             case 6: favorites(body); break;
-            case 2: studio(body); break;
+            case 2:
+            case 7:
+                studio(body);
+                break;
             case 3: device(body); break;
             default:
                 PlayerUi ui = host.ui();

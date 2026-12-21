@@ -31,6 +31,55 @@ final class SignalChainCard {
     private int scrollTicket;
     private boolean invalidated;
 
+    static void renderInline(MainActivity activity, LinearLayout parent, PlayerUi ui, PlaybackService.State playback) {
+        MobileRtaNet.State transfer = activity.phoneCastState();
+        boolean upnp = transfer == null && activity.castActive();
+        SignalChainData data = transfer != null
+                ? SignalChainData.phoneCast(transfer.track != null ? transfer.track : activity.current(),
+                        transfer, activity.phoneCastFormat(transfer), activity.phoneCastComputer())
+                : upnp ? SignalChainData.upnp(activity.current(), activity.castRoute()) : SignalChainData.from(playback);
+
+        LinearLayout card = ui.card();
+        LinearLayout header = ui.row();
+        header.addView(ui.label(UiStrings.t("实时信号链"), 16, ui.ink, true), ui.weight());
+        String routeScope = transfer != null ? UiStrings.t("RLNet 电脑")
+                : upnp ? "UPnP"
+                : playback != null && playback.processingFacts != null && playback.processingFacts.usbExclusive
+                        ? UiStrings.t("外接 USB DAC") : UiStrings.t("本机输出");
+        header.addView(ui.badge(routeScope, true));
+        card.addView(header);
+        ui.gap(card, 10);
+
+        LinearLayout banner = ui.row();
+        banner.setBackground(ui.box(ui.raised, 10, false));
+        banner.setClipToOutline(true);
+        View rail = new View(activity);
+        rail.setBackgroundColor(data.statusTone.color(ui.lightTheme));
+        banner.addView(rail, ui.size(3, -1));
+        LinearLayout words = ui.stack();
+        words.setPadding(ui.dp(11), ui.dp(9), ui.dp(11), ui.dp(9));
+        words.addView(ui.label(data.banner, 14, ui.ink, true));
+        if (!data.detail.isEmpty()) {
+            ui.gap(words, 3);
+            words.addView(ui.label(data.detail, 12, ui.muted, false));
+        }
+        banner.addView(words, ui.weight());
+        card.addView(banner, ui.size(-1, -2));
+        ui.gap(card, 10);
+
+        int idx = 0;
+        int total = 0;
+        for (String id : IDS) if (data.entries.get(id) != null) total++;
+        for (String id : IDS) {
+            SignalChainData.Entry entry = data.entries.get(id);
+            if (entry == null) continue;
+            NodeView node = new NodeView(ui, id);
+            node.update(entry, idx++ == 0, idx == total);
+            card.addView(node.root, ui.size(-1, -2));
+        }
+        parent.addView(card);
+    }
+
     SignalChainCard(MainActivity activity) { this.activity = activity; }
 
     void show() {

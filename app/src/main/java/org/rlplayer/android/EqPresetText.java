@@ -37,6 +37,8 @@ final class EqPresetText {
     }
 
     static EqPresetText parse(String text) {
+        String trimmed = text == null ? "" : text.replace("\uFEFF", "").trim();
+        if (trimmed.startsWith("{")) return parseJson(trimmed);
         List<Band> bands = new ArrayList<>();
         List<String> problems = new ArrayList<>();
         boolean hasPreamp = false;
@@ -92,6 +94,40 @@ final class EqPresetText {
         if (!problems.isEmpty()) throw new IllegalArgumentException(String.join("\n", problems));
         if (bands.isEmpty() && !hasPreamp) throw new IllegalArgumentException(UiStrings.t("没有可应用的 Preamp 或已启用峰值滤波段。"));
         return new EqPresetText(bands, hasPreamp, preamp, disabled);
+    }
+
+    private static EqPresetText parseJson(String text) {
+        try {
+            org.json.JSONObject root = new org.json.JSONObject(text);
+            boolean hasPreamp = root.has("preamp") || root.has("eqPreampDb");
+            double preamp = root.has("preamp") ? root.optDouble("preamp", 0) : root.optDouble("eqPreampDb", 0);
+            if (!between(preamp, -60, 24)) throw new IllegalArgumentException(UiStrings.t("Preamp 支持 −60 至 +24 dB"));
+            org.json.JSONArray arr = root.optJSONArray("bands");
+            if (arr == null) arr = root.optJSONArray("eq");
+            List<Band> bands = new ArrayList<>();
+            int disabled = 0;
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    org.json.JSONObject b = arr.optJSONObject(i);
+                    if (b == null) continue;
+                    boolean on = !b.has("on") ? b.optBoolean("enabled", true) : b.optBoolean("on", true);
+                    if (!on) { disabled++; continue; }
+                    String rawType = b.optString("type", "PK");
+                    String type = new String[]{"PK", "LS", "HS"}[typeCode(rawType)];
+                    double hz = b.has("freq") ? b.optDouble("freq", Double.NaN) : b.optDouble("hz", Double.NaN);
+                    double db = b.has("gain") ? b.optDouble("gain", Double.NaN) : b.optDouble("db", Double.NaN);
+                    double q = b.optDouble("q", 1.41);
+                    if (!between(hz, 10, 20000) || !between(db, -24, 24) || !between(q, .1, 20))
+                        throw new IllegalArgumentException(UiStrings.t("需满足 10–20000 Hz、增益 ±24 dB、Q 值 0.1–20"));
+                    bands.add(new Band(type, hz, db, q));
+                }
+            }
+            if (bands.size() > 20) throw new IllegalArgumentException(UiStrings.f("最多支持 20 个已启用的滤波段（文件有 %1$s 个）。", bands.size()));
+            if (bands.isEmpty() && !hasPreamp) throw new IllegalArgumentException(UiStrings.t("JSON 中没有可应用的 Preamp 或已启用滤波段。"));
+            return new EqPresetText(bands, hasPreamp, preamp, disabled);
+        } catch (org.json.JSONException invalid) {
+            throw new IllegalArgumentException(UiStrings.t("无法解析 JSON 校准文件"), invalid);
+        }
     }
 
     private static void note(List<String> problems, int index, String description) {
